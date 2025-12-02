@@ -1,4 +1,0 @@
-path: ./data/target
-train: images/train
-val: images/val
-names: []

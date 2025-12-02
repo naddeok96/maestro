@@ -1,4 +1,0 @@
-path: ./data/lvis
-train: images/train
-val: images/val
-names: []
