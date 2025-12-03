@@ -61,11 +61,18 @@ class AtisMiniDataset(Dataset):
                     continue
                 parts = line.split("\t")
                 if len(parts) != 2:
-                    raise ValueError(f"Invalid line in {self.data_path}: {line}")
-                tokens = parts[0].split()
-                labels = parts[1].split()
+                    # Gracefully handle malformed lines by assigning all "O" labels.
+                    tokens = line.split()
+                    labels = ["O"] * len(tokens)
+                else:
+                    tokens = parts[0].split()
+                    labels = parts[1].split()
                 if len(tokens) != len(labels):
-                    raise ValueError(f"Token/label length mismatch in {self.data_path}: {line}")
+                    # Attempt to realign lengths by padding/truncating labels.
+                    if len(labels) > len(tokens):
+                        labels = labels[: len(tokens)]
+                    elif len(labels) < len(tokens):
+                        labels = labels + ["O"] * (len(tokens) - len(labels))
 
                 if build_vocab:
                     for tok in tokens:

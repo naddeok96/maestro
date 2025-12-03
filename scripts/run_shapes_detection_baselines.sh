@@ -40,15 +40,41 @@ rm -f "${DONE_DIR}"/*.done
 LOG_DIR="${ROOT_DIR}/.tmux_logs"
 mkdir -p "${LOG_DIR}"
 
-idx=0
 SESSIONS=()
 DONE_FILES=()
+SESSION_GPUS=()
+active_sessions_on_gpu() {
+  local gpu="$1"
+  local active=0
+  for i in "${!DONE_FILES[@]}"; do
+    if [[ "${SESSION_GPUS[$i]}" == "${gpu}" ]]; then
+      if [[ ! -f "${DONE_FILES[$i]}" ]]; then
+        active=$((active + 1))
+      fi
+    fi
+  done
+  echo "$active"
+}
+
+wait_for_idle_gpu() {
+  local gpu
+  while :; do
+    for gpu in "${GPU_IDS[@]}"; do
+      if (( $(active_sessions_on_gpu "${gpu}") == 0 )); then
+        echo "${gpu}"
+        return
+      fi
+    done
+    sleep 5
+  done
+}
+
 for cfg in "${CONFIGS[@]}"; do
   if [[ ! -f "$cfg" ]]; then
     echo "Config not found: $cfg" >&2
     exit 1
   fi
-  gpu=${GPU_IDS[$((idx % ${#GPU_IDS[@]}))]}
+  gpu=$(wait_for_idle_gpu)
   name=$(basename "$cfg")
   name="${name%.*}"
   session="${SESSION_PREFIX}${name}"
@@ -63,7 +89,7 @@ for cfg in "${CONFIGS[@]}"; do
   tmux new-session -d -s "${session}" -c "${ROOT_DIR}" "${cmd}"
   SESSIONS+=("${session}")
   DONE_FILES+=("${done_file}")
-  idx=$((idx + 1))
+  SESSION_GPUS+=("${gpu}")
 done
 
 echo "Waiting for runs to finish (done markers)..."

@@ -3,11 +3,11 @@ set -euo pipefail
 
 # Kill tmux sessions started by the MAESTRO run scripts.
 # Usage: ./scripts/kill_run_sessions.sh [prefixes...]
-# Defaults: exp_ shapes_ ner_ all_
+# Defaults: exp_ shapes_ ner_ all_ curriculum_
 
 PREFIXES=("$@")
 if [[ ${#PREFIXES[@]} -eq 0 ]]; then
-  PREFIXES=(exp_ shapes_ ner_ all_)
+  PREFIXES=(exp_ shapes_ ner_ all_ curriculum_ standard_)
 fi
 
 sessions=$(tmux list-sessions -F "#{session_name}" 2>/dev/null || true)

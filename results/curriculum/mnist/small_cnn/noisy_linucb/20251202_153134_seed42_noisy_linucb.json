@@ -1,0 +1,507 @@
+{
+  "dataset": "mnist",
+  "model": "small_cnn",
+  "variant": "noisy",
+  "curriculum": "linucb",
+  "final_val_accuracy": 0.9923,
+  "best_val_accuracy": 0.9928,
+  "difficulty_accuracies": {
+    "easy": 0.9957499641850914,
+    "medium": 0.988526619892695,
+    "hard": 0.35865400633016825
+  },
+  "difficulty_macro_accuracy": 0.7809768634693183,
+  "history": [
+    {
+      "epoch": 1,
+      "train_loss": 1.1440554545084636,
+      "val_acc": 0.9218
+    },
+    {
+      "epoch": 2,
+      "train_loss": 0.5312975306193034,
+      "val_acc": 0.9645
+    },
+    {
+      "epoch": 3,
+      "train_loss": 0.29941355641682943,
+      "val_acc": 0.9784
+    },
+    {
+      "epoch": 4,
+      "train_loss": 1.894962461344401,
+      "val_acc": 0.9745
+    },
+    {
+      "epoch": 5,
+      "train_loss": 0.3237843694051107,
+      "val_acc": 0.9815
+    },
+    {
+      "epoch": 6,
+      "train_loss": 0.22683979110717772,
+      "val_acc": 0.9865
+    },
+    {
+      "epoch": 7,
+      "train_loss": 0.25566705169677734,
+      "val_acc": 0.9862
+    },
+    {
+      "epoch": 8,
+      "train_loss": 1.84561259765625,
+      "val_acc": 0.9869
+    },
+    {
+      "epoch": 9,
+      "train_loss": 0.205783975982666,
+      "val_acc": 0.9876
+    },
+    {
+      "epoch": 10,
+      "train_loss": 0.23238742650349936,
+      "val_acc": 0.9891
+    },
+    {
+      "epoch": 11,
+      "train_loss": 1.8127377380371095,
+      "val_acc": 0.988
+    },
+    {
+      "epoch": 12,
+      "train_loss": 0.19207436955769858,
+      "val_acc": 0.9902
+    },
+    {
+      "epoch": 13,
+      "train_loss": 0.21676889724731446,
+      "val_acc": 0.9915
+    },
+    {
+      "epoch": 14,
+      "train_loss": 1.7977490458170573,
+      "val_acc": 0.9914
+    },
+    {
+      "epoch": 15,
+      "train_loss": 0.1838843490600586,
+      "val_acc": 0.9908
+    },
+    {
+      "epoch": 16,
+      "train_loss": 0.20229494171142579,
+      "val_acc": 0.9911
+    },
+    {
+      "epoch": 17,
+      "train_loss": 1.7886020731608072,
+      "val_acc": 0.9912
+    },
+    {
+      "epoch": 18,
+      "train_loss": 0.1775234738667806,
+      "val_acc": 0.9916
+    },
+    {
+      "epoch": 19,
+      "train_loss": 0.19609765243530272,
+      "val_acc": 0.9918
+    },
+    {
+      "epoch": 20,
+      "train_loss": 1.7826490051269532,
+      "val_acc": 0.9912
+    },
+    {
+      "epoch": 21,
+      "train_loss": 0.17344459838867188,
+      "val_acc": 0.9921
+    },
+    {
+      "epoch": 22,
+      "train_loss": 0.19145091603597006,
+      "val_acc": 0.9908
+    },
+    {
+      "epoch": 23,
+      "train_loss": 1.7757762756347657,
+      "val_acc": 0.9919
+    },
+    {
+      "epoch": 24,
+      "train_loss": 0.16899107081095377,
+      "val_acc": 0.9922
+    },
+    {
+      "epoch": 25,
+      "train_loss": 0.18542642822265626,
+      "val_acc": 0.9922
+    },
+    {
+      "epoch": 26,
+      "train_loss": 1.7715456787109376,
+      "val_acc": 0.9919
+    },
+    {
+      "epoch": 27,
+      "train_loss": 0.16707853520711263,
+      "val_acc": 0.992
+    },
+    {
+      "epoch": 28,
+      "train_loss": 0.1821179110209147,
+      "val_acc": 0.9923
+    },
+    {
+      "epoch": 29,
+      "train_loss": 1.7684178243001303,
+      "val_acc": 0.9928
+    },
+    {
+      "epoch": 30,
+      "train_loss": 0.16404687067667642,
+      "val_acc": 0.9923
+    }
+  ],
+  "curriculum_history": [
+    {
+      "epoch": 1,
+      "weights": {
+        "medium": 0.85,
+        "easy": 0.07500000000000001,
+        "hard": 0.07500000000000001
+      },
+      "lr": 0.001,
+      "usage": 1.0
+    },
+    {
+      "epoch": 2,
+      "weights": {
+        "medium": 0.85,
+        "easy": 0.07500000000000001,
+        "hard": 0.07500000000000001
+      },
+      "lr": 0.001,
+      "usage": 1.0
+    },
+    {
+      "epoch": 3,
+      "weights": {
+        "medium": 0.07500000000000001,
+        "easy": 0.85,
+        "hard": 0.07500000000000001
+      },
+      "lr": 0.001,
+      "usage": 1.0
+    },
+    {
+      "epoch": 4,
+      "weights": {
+        "medium": 0.07500000000000001,
+        "easy": 0.07500000000000001,
+        "hard": 0.85
+      },
+      "lr": 0.001,
+      "usage": 1.0
+    },
+    {
+      "epoch": 5,
+      "weights": {
+        "medium": 0.85,
+        "easy": 0.07500000000000001,
+        "hard": 0.07500000000000001
+      },
+      "lr": 0.001,
+      "usage": 1.0
+    },
+    {
+      "epoch": 6,
+      "weights": {
+        "medium": 0.07500000000000001,
+        "easy": 0.85,
+        "hard": 0.07500000000000001
+      },
+      "lr": 0.001,
+      "usage": 1.0
+    },
+    {
+      "epoch": 7,
+      "weights": {
+        "medium": 0.85,
+        "easy": 0.07500000000000001,
+        "hard": 0.07500000000000001
+      },
+      "lr": 0.001,
+      "usage": 1.0
+    },
+    {
+      "epoch": 8,
+      "weights": {
+        "medium": 0.07500000000000001,
+        "easy": 0.07500000000000001,
+        "hard": 0.85
+      },
+      "lr": 0.001,
+      "usage": 1.0
+    },
+    {
+      "epoch": 9,
+      "weights": {
+        "medium": 0.07500000000000001,
+        "easy": 0.85,
+        "hard": 0.07500000000000001
+      },
+      "lr": 0.001,
+      "usage": 1.0
+    },
+    {
+      "epoch": 10,
+      "weights": {
+        "medium": 0.85,
+        "easy": 0.07500000000000001,
+        "hard": 0.07500000000000001
+      },
+      "lr": 0.001,
+      "usage": 1.0
+    },
+    {
+      "epoch": 11,
+      "weights": {
+        "medium": 0.07500000000000001,
+        "easy": 0.07500000000000001,
+        "hard": 0.85
+      },
+      "lr": 0.001,
+      "usage": 1.0
+    },
+    {
+      "epoch": 12,
+      "weights": {
+        "medium": 0.07500000000000001,
+        "easy": 0.85,
+        "hard": 0.07500000000000001
+      },
+      "lr": 0.001,
+      "usage": 1.0
+    },
+    {
+      "epoch": 13,
+      "weights": {
+        "medium": 0.85,
+        "easy": 0.07500000000000001,
+        "hard": 0.07500000000000001
+      },
+      "lr": 0.001,
+      "usage": 1.0
+    },
+    {
+      "epoch": 14,
+      "weights": {
+        "medium": 0.07500000000000001,
+        "easy": 0.07500000000000001,
+        "hard": 0.85
+      },
+      "lr": 0.001,
+      "usage": 1.0
+    },
+    {
+      "epoch": 15,
+      "weights": {
+        "medium": 0.07500000000000001,
+        "easy": 0.85,
+        "hard": 0.07500000000000001
+      },
+      "lr": 0.001,
+      "usage": 1.0
+    },
+    {
+      "epoch": 16,
+      "weights": {
+        "medium": 0.85,
+        "easy": 0.07500000000000001,
+        "hard": 0.07500000000000001
+      },
+      "lr": 0.001,
+      "usage": 1.0
+    },
+    {
+      "epoch": 17,
+      "weights": {
+        "medium": 0.07500000000000001,
+        "easy": 0.07500000000000001,
+        "hard": 0.85
+      },
+      "lr": 0.001,
+      "usage": 1.0
+    },
+    {
+      "epoch": 18,
+      "weights": {
+        "medium": 0.07500000000000001,
+        "easy": 0.85,
+        "hard": 0.07500000000000001
+      },
+      "lr": 0.001,
+      "usage": 1.0
+    },
+    {
+      "epoch": 19,
+      "weights": {
+        "medium": 0.85,
+        "easy": 0.07500000000000001,
+        "hard": 0.07500000000000001
+      },
+      "lr": 0.001,
+      "usage": 1.0
+    },
+    {
+      "epoch": 20,
+      "weights": {
+        "medium": 0.07500000000000001,
+        "easy": 0.07500000000000001,
+        "hard": 0.85
+      },
+      "lr": 0.001,
+      "usage": 1.0
+    },
+    {
+      "epoch": 21,
+      "weights": {
+        "medium": 0.07500000000000001,
+        "easy": 0.85,
+        "hard": 0.07500000000000001
+      },
+      "lr": 0.001,
+      "usage": 1.0
+    },
+    {
+      "epoch": 22,
+      "weights": {
+        "medium": 0.85,
+        "easy": 0.07500000000000001,
+        "hard": 0.07500000000000001
+      },
+      "lr": 0.001,
+      "usage": 1.0
+    },
+    {
+      "epoch": 23,
+      "weights": {
+        "medium": 0.07500000000000001,
+        "easy": 0.07500000000000001,
+        "hard": 0.85
+      },
+      "lr": 0.001,
+      "usage": 1.0
+    },
+    {
+      "epoch": 24,
+      "weights": {
+        "medium": 0.07500000000000001,
+        "easy": 0.85,
+        "hard": 0.07500000000000001
+      },
+      "lr": 0.001,
+      "usage": 1.0
+    },
+    {
+      "epoch": 25,
+      "weights": {
+        "medium": 0.85,
+        "easy": 0.07500000000000001,
+        "hard": 0.07500000000000001
+      },
+      "lr": 0.001,
+      "usage": 1.0
+    },
+    {
+      "epoch": 26,
+      "weights": {
+        "medium": 0.07500000000000001,
+        "easy": 0.07500000000000001,
+        "hard": 0.85
+      },
+      "lr": 0.001,
+      "usage": 1.0
+    },
+    {
+      "epoch": 27,
+      "weights": {
+        "medium": 0.07500000000000001,
+        "easy": 0.85,
+        "hard": 0.07500000000000001
+      },
+      "lr": 0.001,
+      "usage": 1.0
+    },
+    {
+      "epoch": 28,
+      "weights": {
+        "medium": 0.85,
+        "easy": 0.07500000000000001,
+        "hard": 0.07500000000000001
+      },
+      "lr": 0.001,
+      "usage": 1.0
+    },
+    {
+      "epoch": 29,
+      "weights": {
+        "medium": 0.07500000000000001,
+        "easy": 0.07500000000000001,
+        "hard": 0.85
+      },
+      "lr": 0.001,
+      "usage": 1.0
+    },
+    {
+      "epoch": 30,
+      "weights": {
+        "medium": 0.07500000000000001,
+        "easy": 0.85,
+        "hard": 0.07500000000000001
+      },
+      "lr": 0.001,
+      "usage": 1.0
+    }
+  ],
+  "config": {
+    "dataset": {
+      "name": "mnist",
+      "num_classes": 10
+    },
+    "model": {
+      "name": "small_cnn"
+    },
+    "experiment": {
+      "variants": [
+        "clean",
+        "noisy"
+      ]
+    },
+    "training": {
+      "batch_size": 1024,
+      "num_epochs": 30,
+      "learning_rate": 0.001,
+      "weight_decay": 0.0,
+      "optimizer": "adam",
+      "seed": 42
+    },
+    "noise": {
+      "easy_frac": 0.7,
+      "medium_frac": 0.2,
+      "hard_frac": 0.1,
+      "p_med_label": 0.0,
+      "p_hard_label": 0.6
+    }
+  },
+  "metric_name": "accuracy",
+  "final_metric": 0.9923,
+  "best_metric": 0.9928,
+  "run_id": "20251202_153134_seed42_noisy_linucb",
+  "example_paths": [
+    "results/curriculum/mnist/small_cnn/noisy_linucb/20251202_153134_seed42_noisy_linucb_examples_classification.json",
+    "results/curriculum/mnist/small_cnn/noisy_linucb/20251202_153134_seed42_noisy_linucb_examples_grid.png",
+    "results/curriculum/mnist/small_cnn/noisy_linucb/20251202_153134_seed42_noisy_linucb_history.png"
+  ]
+}

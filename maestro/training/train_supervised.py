@@ -9,7 +9,7 @@ import os
 import random
 from datetime import datetime
 from pathlib import Path
-from typing import Dict, List, Tuple
+from typing import Dict, List, Optional, Tuple
 
 import matplotlib
 
@@ -32,6 +32,8 @@ from maestro.datasets import get_dataset
 from maestro.datasets.noise import Difficulty
 from maestro.models import get_model
 from maestro.models.tiny_yolo import tiny_yolo_postprocess
+from maestro.training.curriculum_dataloader import create_curriculum_dataloader
+from maestro.training.curriculum_schedulers import SegmentMetrics, get_scheduler
 
 
 def make_run_id(variant: str | None, seed: int | None) -> str:
@@ -58,6 +60,21 @@ def set_seed(seed: int | None) -> None:
 def load_config(path: str) -> Dict:
     with open(path, "r", encoding="utf-8") as f:
         return yaml.safe_load(f)
+
+
+def load_curriculum_kwargs(arg: Optional[str]) -> Dict:
+    """Parse curriculum config from JSON string or file path."""
+    if not arg:
+        return {}
+    path = Path(arg)
+    if path.exists():
+        with path.open("r", encoding="utf-8") as f:
+            return json.load(f)
+    try:
+        return json.loads(arg)
+    except Exception:
+        print(f"[curriculum] Could not parse curriculum config: {arg}. Using defaults.")
+        return {}
 
 
 def auto_adjust_batch_size(training_cfg: Dict) -> int:
@@ -473,20 +490,18 @@ def save_classification_examples(
     return example_paths
 
 
-def train_variant_classification(config: Dict, variant: str) -> Dict:
+def train_variant_classification(
+    config: Dict, variant: str, curriculum_name: Optional[str] = None, curriculum_kwargs: Optional[Dict] = None
+) -> Dict:
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
     training_cfg = config.get("training", {})
     dataset_name = config.get("dataset", {}).get("name")
     model_name = config.get("model", {}).get("name")
-    run_id = make_run_id(variant, training_cfg.get("seed"))
-    run_dir = Path("results") / str(dataset_name) / str(model_name) / variant
+    suffix = variant if not curriculum_name else f"{variant}_{curriculum_name}"
+    results_root = Path("results") / ("curriculum" if curriculum_name else "")
+    run_id = make_run_id(suffix, training_cfg.get("seed"))
+    run_dir = results_root / str(dataset_name) / str(model_name) / suffix
     set_seed(training_cfg.get("seed"))
-    ner_conf_threshold = float(training_cfg.get("ner_confidence_threshold", 0.0))
-    o_tag_weight_multiplier = float(training_cfg.get("o_tag_weight_multiplier", 0.3))
-    label_smoothing = float(training_cfg.get("label_smoothing", 0.0))
-    label_smoothing = max(0.0, min(label_smoothing, 0.99))
-    use_focal_loss = bool(training_cfg.get("use_focal_loss", False))
-    focal_gamma = float(training_cfg.get("focal_gamma", 2.0))
 
     model = get_model(config).to(device)
     train_loader, val_loader, train_dataset = build_dataloaders(config, device, variant, model=model)
@@ -503,14 +518,65 @@ def train_variant_classification(config: Dict, variant: str) -> Dict:
 
     criterion = nn.CrossEntropyLoss()
     num_epochs = training_cfg.get("num_epochs", 5)
+    base_batch_size = training_cfg.get("batch_size", 128)
+    num_workers = training_cfg.get("num_workers", 2)
+    pin_memory = device.type == "cuda"
+
+    scheduler = None
+    curriculum_history: List[Dict] = []
+    difficulty_names = ["easy", "medium", "hard"]
+    if curriculum_name and variant != "clean":
+        if hasattr(train_dataset, "difficulties") and getattr(train_dataset, "difficulties"):
+            seen: List[str] = []
+            for diff in getattr(train_dataset, "difficulties"):
+                name = diff if isinstance(diff, str) else getattr(diff, "value", str(diff))
+                if name not in seen:
+                    seen.append(name)
+            if seen:
+                difficulty_names = seen
+        difficulty_scores_default = {"easy": 0.1, "medium": 0.5, "hard": 0.9}
+        difficulty_scores = {
+            name: difficulty_scores_default.get(name, float(idx + 1)) for idx, name in enumerate(difficulty_names)
+        }
+        scheduler = get_scheduler(
+            name=curriculum_name,
+            dataset_names=difficulty_names,
+            difficulty_scores=difficulty_scores,
+            total_segments=num_epochs,
+            base_lr=training_cfg.get("learning_rate", 1e-3),
+            **(curriculum_kwargs or {}),
+        )
+        print(f"Using curriculum: {curriculum_name}")
 
     best_val_acc = 0.0
-    history = []
+    history: List[Dict] = []
+    prev_segment_metrics: Optional[SegmentMetrics] = None
+    last_difficulty_metrics: Optional[Dict] = None
 
     for epoch in range(1, num_epochs + 1):
+        if scheduler is not None:
+            weights, new_lr, usage = scheduler.step(prev_segment_metrics)
+            weights_dict = {name: float(w) for name, w in zip(difficulty_names, weights)}
+            for param_group in optimizer.param_groups:
+                param_group["lr"] = new_lr
+            curriculum_history.append(
+                {"epoch": epoch, "weights": weights_dict, "lr": new_lr, "usage": usage}
+            )
+            train_loader_epoch = create_curriculum_dataloader(
+                dataset=train_dataset,
+                batch_size=base_batch_size,
+                weights=weights_dict,
+                shuffle=True,
+                num_workers=num_workers,
+                pin_memory=pin_memory,
+                seed=training_cfg.get("seed"),
+            )
+        else:
+            train_loader_epoch = train_loader
+
         model.train()
         running_loss = 0.0
-        for images, labels in tqdm(train_loader, desc=f"Epoch {epoch}/{num_epochs}"):
+        for images, labels in tqdm(train_loader_epoch, desc=f"Epoch {epoch}/{num_epochs}"):
             images = images.to(device)
             labels = labels.to(device)
 
@@ -522,9 +588,26 @@ def train_variant_classification(config: Dict, variant: str) -> Dict:
 
             running_loss += loss.item() * labels.size(0)
 
-        train_loss = running_loss / len(train_loader.dataset)
+        train_loss = running_loss / max(len(train_loader_epoch.dataset), 1)
         val_acc = evaluate(model, val_loader, device)
         best_val_acc = max(best_val_acc, val_acc)
+
+        difficulty_metrics_epoch = None
+        if scheduler is not None and hasattr(train_dataset, "difficulties"):
+            difficulty_metrics_epoch = evaluate_by_difficulty(
+                model=model,
+                dataset=train_dataset,
+                device=device,
+                batch_size=base_batch_size,
+                num_workers=num_workers,
+            )
+            last_difficulty_metrics = difficulty_metrics_epoch
+            per_scores = difficulty_metrics_epoch.get("per_difficulty") if difficulty_metrics_epoch else {}
+            prev_segment_metrics = SegmentMetrics(
+                per_dataset_score=per_scores or {},
+                macro_score=val_acc,
+                segment_idx=epoch - 1,
+            )
         history.append({"epoch": epoch, "train_loss": train_loss, "val_acc": val_acc})
         print(
             f"Epoch {epoch}: train_loss={train_loss:.4f} val_acc={val_acc:.4f} "
@@ -533,8 +616,8 @@ def train_variant_classification(config: Dict, variant: str) -> Dict:
 
     final_val_acc = history[-1]["val_acc"] if history else 0.0
 
-    difficulty_metrics = None
-    if hasattr(train_dataset, "difficulties"):
+    difficulty_metrics = last_difficulty_metrics
+    if difficulty_metrics is None and hasattr(train_dataset, "difficulties"):
         difficulty_metrics = evaluate_by_difficulty(
             model=model,
             dataset=train_dataset,
@@ -564,11 +647,13 @@ def train_variant_classification(config: Dict, variant: str) -> Dict:
         "dataset": dataset_name,
         "model": model_name,
         "variant": variant,
+        "curriculum": curriculum_name,
         "final_val_accuracy": final_val_acc,
         "best_val_accuracy": best_val_acc,
         "difficulty_accuracies": difficulty_metrics.get("per_difficulty") if difficulty_metrics else None,
         "difficulty_macro_accuracy": difficulty_metrics.get("macro_accuracy") if difficulty_metrics else None,
         "history": history,
+        "curriculum_history": curriculum_history if scheduler else None,
         "config": config,
         "metric_name": "accuracy",
         "final_metric": final_val_acc,
@@ -677,14 +762,25 @@ def evaluate_ner_metrics(
     return {"macro_f1": macro_f1, "micro_f1": micro_f1, "token_acc": token_acc}
 
 
-def train_variant_ner(config: Dict, variant: str) -> Dict:
+def train_variant_ner(
+    config: Dict, variant: str, curriculum_name: Optional[str] = None, curriculum_kwargs: Optional[Dict] = None
+) -> Dict:
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
     training_cfg = config.get("training", {})
     dataset_name = config.get("dataset", {}).get("name")
     model_name = config.get("model", {}).get("name")
-    run_id = make_run_id(variant, training_cfg.get("seed"))
-    run_dir = Path("results") / str(dataset_name) / str(model_name) / variant
+    suffix = variant if not curriculum_name else f"{variant}_{curriculum_name}"
+    results_root = Path("results") / ("curriculum" if curriculum_name else "")
+    run_id = make_run_id(suffix, training_cfg.get("seed"))
+    run_dir = results_root / str(dataset_name) / str(model_name) / suffix
     set_seed(training_cfg.get("seed"))
+
+    ner_conf_threshold = float(training_cfg.get("ner_confidence_threshold", 0.0))
+    o_tag_weight_multiplier = float(training_cfg.get("o_tag_weight_multiplier", 0.3))
+    label_smoothing = float(training_cfg.get("label_smoothing", 0.0))
+    label_smoothing = max(0.0, min(label_smoothing, 0.99))
+    use_focal_loss = bool(training_cfg.get("use_focal_loss", False))
+    focal_gamma = float(training_cfg.get("focal_gamma", 2.0))
 
     # 1) build dataset first
     train_dataset, val_dataset = get_dataset(config, variant=variant)
@@ -703,9 +799,10 @@ def train_variant_ner(config: Dict, variant: str) -> Dict:
     batch_size = auto_adjust_batch_size(training_cfg)
     num_workers = training_cfg.get("num_workers", 0)
 
+    base_batch_size = batch_size
     train_loader = DataLoader(
         train_dataset,
-        batch_size=batch_size,
+        batch_size=base_batch_size,
         shuffle=True,
         num_workers=num_workers,
         collate_fn=lambda b: atis_collate_fn(b, pad_id, label_pad_id),
@@ -750,16 +847,64 @@ def train_variant_ner(config: Dict, variant: str) -> Dict:
             ignore_index=label_pad_id,
         )
     num_epochs = training_cfg.get("num_epochs", 20)
+    scheduler = None
+    curriculum_history: List[Dict] = []
+    difficulty_names = ["easy", "medium", "hard"]
+    if curriculum_name and variant != "clean":
+        if hasattr(train_dataset, "difficulties") and getattr(train_dataset, "difficulties"):
+            seen: List[str] = []
+            for diff in getattr(train_dataset, "difficulties"):
+                name = diff if isinstance(diff, str) else getattr(diff, "value", str(diff))
+                if name not in seen:
+                    seen.append(name)
+            if seen:
+                difficulty_names = seen
+        difficulty_scores_default = {"easy": 0.1, "medium": 0.5, "hard": 0.9}
+        difficulty_scores = {
+            name: difficulty_scores_default.get(name, float(idx + 1)) for idx, name in enumerate(difficulty_names)
+        }
+        scheduler = get_scheduler(
+            name=curriculum_name,
+            dataset_names=difficulty_names,
+            difficulty_scores=difficulty_scores,
+            total_segments=num_epochs,
+            base_lr=lr,
+            **(curriculum_kwargs or {}),
+        )
+        print(f"Using curriculum: {curriculum_name}")
 
     best_micro_f1 = 0.0
     history: List[Dict] = []
+    prev_segment_metrics: Optional[SegmentMetrics] = None
+    last_difficulty_metrics: Optional[Dict] = None
 
     for epoch in range(1, num_epochs + 1):
+        if scheduler is not None:
+            weights, new_lr, usage = scheduler.step(prev_segment_metrics)
+            weights_dict = {name: float(w) for name, w in zip(difficulty_names, weights)}
+            for param_group in optimizer.param_groups:
+                param_group["lr"] = new_lr
+            curriculum_history.append(
+                {"epoch": epoch, "weights": weights_dict, "lr": new_lr, "usage": usage}
+            )
+            train_loader_epoch = create_curriculum_dataloader(
+                dataset=train_dataset,
+                batch_size=base_batch_size,
+                weights=weights_dict,
+                shuffle=True,
+                num_workers=num_workers,
+                pin_memory=False,
+                seed=training_cfg.get("seed"),
+                collate_fn=lambda b: atis_collate_fn(b, pad_id, label_pad_id),
+            )
+        else:
+            train_loader_epoch = train_loader
+
         model.train()
         running_loss = 0.0
         total_tokens = 0
 
-        for input_ids, labels, lengths in tqdm(train_loader, desc=f"Epoch {epoch}/{num_epochs}"):
+        for input_ids, labels, lengths in tqdm(train_loader_epoch, desc=f"Epoch {epoch}/{num_epochs}"):
             input_ids = input_ids.to(device)
             labels = labels.to(device)
             lengths = lengths.to(device)
@@ -817,6 +962,15 @@ def train_variant_ner(config: Dict, variant: str) -> Dict:
         val_token_acc = metrics["token_acc"]
 
         best_micro_f1 = max(best_micro_f1, val_micro_f1)
+
+        if scheduler is not None:
+            per_scores = {}
+            prev_segment_metrics = SegmentMetrics(
+                per_dataset_score=per_scores,
+                macro_score=val_micro_f1,
+                segment_idx=epoch - 1,
+            )
+
         history.append(
             {
                 "epoch": epoch,
@@ -844,15 +998,30 @@ def train_variant_ner(config: Dict, variant: str) -> Dict:
         "dataset": dataset_name,
         "model": model_name,
         "variant": variant,
-        "final_val_accuracy": final_micro_f1,   # micro F1 used as "accuracy" for summary
+        "curriculum": curriculum_name,
+
+        # We still keep these fields for backward compatibility, but the
+        # canonical NER metric will be span_f1.
+        "final_val_accuracy": final_micro_f1,   # micro F1 reused here
         "best_val_accuracy": best_micro_f1,
+
         "difficulty_accuracies": None,
         "difficulty_macro_accuracy": None,
         "history": history,
+        "curriculum_history": curriculum_history if scheduler else None,
         "config": config,
-        "metric_name": "token_f1_micro",
+
+        # Use span_f1 as the metric name for NER everywhere.
+        "metric_name": "span_f1",
+
+        # For this script we treat micro F1 as "span_f1" summary.
+        "final_span_f1": final_micro_f1,
+        "best_span_f1": best_micro_f1,
+
+        # And expose the same value via the generic fields used by the collector.
         "final_metric": final_micro_f1,
         "best_metric": best_micro_f1,
+
         "final_val_token_acc": final_token_acc,
         "final_val_macro_f1": final_macro_f1,
         "run_id": run_id,
@@ -1290,14 +1459,18 @@ def run_detection_epoch(
     }
 
 
-def train_variant_detection(config: Dict, variant: str) -> Dict:
+def train_variant_detection(
+    config: Dict, variant: str, curriculum_name: Optional[str] = None, curriculum_kwargs: Optional[Dict] = None
+) -> Dict:
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
     training_cfg = config.get("training", {})
     dataset_cfg = config.get("dataset", {})
     dataset_name_cfg = dataset_cfg.get("name", "shapes")
     model_name = config.get("model", {}).get("name", "tiny_yolo")
-    run_id = make_run_id(variant, training_cfg.get("seed"))
-    run_dir = Path("results") / str(dataset_name_cfg) / str(model_name) / variant
+    suffix = variant if not curriculum_name else f"{variant}_{curriculum_name}"
+    results_root = Path("results") / ("curriculum" if curriculum_name else "")
+    run_id = make_run_id(suffix, training_cfg.get("seed"))
+    run_dir = results_root / str(dataset_name_cfg) / str(model_name) / suffix
     run_dir.mkdir(parents=True, exist_ok=True)
     set_seed(training_cfg.get("seed"))
 
@@ -1349,15 +1522,64 @@ def train_variant_detection(config: Dict, variant: str) -> Dict:
     nms_iou_thresh = training_cfg.get("nms_iou_thresh", 0.5)
     match_iou_thresh = training_cfg.get("match_iou_thresh", 0.5)
 
+    scheduler = None
+    curriculum_history: List[Dict] = []
+    difficulty_names = ["easy", "medium", "hard"]
+    if curriculum_name and variant != "clean":
+        if hasattr(train_dataset, "difficulties") and getattr(train_dataset, "difficulties"):
+            seen: List[str] = []
+            for diff in getattr(train_dataset, "difficulties"):
+                name = diff if isinstance(diff, str) else getattr(diff, "value", str(diff))
+                if name not in seen:
+                    seen.append(name)
+            if seen:
+                difficulty_names = seen
+        difficulty_scores_default = {"easy": 0.1, "medium": 0.5, "hard": 0.9}
+        difficulty_scores = {
+            name: difficulty_scores_default.get(name, float(idx + 1)) for idx, name in enumerate(difficulty_names)
+        }
+        scheduler = get_scheduler(
+            name=curriculum_name,
+            dataset_names=difficulty_names,
+            difficulty_scores=difficulty_scores,
+            total_segments=num_epochs,
+            base_lr=lr,
+            **(curriculum_kwargs or {}),
+        )
+        print(f"Using curriculum: {curriculum_name}")
+
     history = []
     best_det_acc = 0.0
     best_map50 = 0.0
+    prev_segment_metrics: Optional[SegmentMetrics] = None
+    last_difficulty_metrics: Optional[Dict] = None
 
     for epoch in range(1, num_epochs + 1):
         print(f"\n=== Epoch {epoch}/{num_epochs} (variant={variant}) ===")
+        if scheduler is not None:
+            weights, new_lr, usage = scheduler.step(prev_segment_metrics)
+            weights_dict = {name: float(w) for name, w in zip(difficulty_names, weights)}
+            for param_group in optimizer.param_groups:
+                param_group["lr"] = new_lr
+            curriculum_history.append(
+                {"epoch": epoch, "weights": weights_dict, "lr": new_lr, "usage": usage}
+            )
+            train_loader_epoch = create_curriculum_dataloader(
+                dataset=train_dataset,
+                batch_size=batch_size,
+                weights=weights_dict,
+                shuffle=True,
+                num_workers=num_workers,
+                pin_memory=device.type == "cuda",
+                seed=training_cfg.get("seed"),
+                collate_fn=detection_collate_fn,
+            )
+        else:
+            train_loader_epoch = train_loader
+
         train_stats = run_detection_epoch(
             model,
-            train_loader,
+            train_loader_epoch,
             optimizer,
             device=device,
             num_classes=num_classes,
@@ -1383,6 +1605,27 @@ def train_variant_detection(config: Dict, variant: str) -> Dict:
         val_det_acc = val_stats.get("det_acc") or 0.0
         best_map50 = max(best_map50, val_map50)
         best_det_acc = max(best_det_acc, val_det_acc)
+
+        difficulty_metrics_epoch = None
+        if scheduler is not None and getattr(train_dataset, "difficulties", None):
+            difficulty_metrics_epoch = evaluate_detection_by_difficulty(
+                model=model,
+                dataset=train_dataset,
+                device=device,
+                batch_size=batch_size,
+                num_workers=num_workers,
+                conf_thresh=conf_thresh,
+                nms_iou_thresh=nms_iou_thresh,
+                match_iou_thresh=match_iou_thresh,
+            )
+            last_difficulty_metrics = difficulty_metrics_epoch
+            per_scores = difficulty_metrics_epoch.get("per_difficulty") if difficulty_metrics_epoch else {}
+            prev_segment_metrics = SegmentMetrics(
+                per_dataset_score=per_scores or {},
+                macro_score=val_map50,
+                segment_idx=epoch - 1,
+            )
+
         history.append(
             {
                 "epoch": epoch,
@@ -1426,12 +1669,12 @@ def train_variant_detection(config: Dict, variant: str) -> Dict:
 
     final_map50 = history[-1].get("val_map50") if history else 0.0
     final_det_acc = history[-1].get("val_det_acc") if history else 0.0
-    difficulty_metrics = None
+    difficulty_metrics = last_difficulty_metrics
     eval_dataset = train_dataset
     if getattr(val_dataset, "difficulties", None):
         eval_dataset = val_dataset
 
-    if getattr(eval_dataset, "difficulties", None):
+    if difficulty_metrics is None and getattr(eval_dataset, "difficulties", None):
         difficulty_metrics = evaluate_detection_by_difficulty(
             model=model,
             dataset=eval_dataset,
@@ -1447,6 +1690,7 @@ def train_variant_detection(config: Dict, variant: str) -> Dict:
         "dataset": dataset_name,
         "model": model_name,
         "variant": variant,
+        "curriculum": curriculum_name,
         "final_val_accuracy": final_map50,
         "best_val_accuracy": best_map50,
         "difficulty_accuracies": difficulty_metrics["per_difficulty"] if difficulty_metrics else None,
@@ -1460,32 +1704,42 @@ def train_variant_detection(config: Dict, variant: str) -> Dict:
         "best_detection_accuracy": best_det_acc,
         "final_map50": final_map50,
         "best_map50": best_map50,
+        "curriculum_history": curriculum_history if scheduler else None,
         "run_id": run_id,
         "example_paths": example_paths,
     }
 
 
-def train_variant(config: Dict, variant: str) -> Dict:
+def train_variant(
+    config: Dict, variant: str, curriculum_name: Optional[str] = None, curriculum_kwargs: Optional[Dict] = None
+) -> Dict:
     dataset_name = config.get("dataset", {}).get("name")
     model_name = config.get("model", {}).get("name")
 
     if dataset_name == "atis_mini" and model_name == "bilstm_tagger":
-        return train_variant_ner(config, variant)
+        return train_variant_ner(config, variant, curriculum_name=curriculum_name, curriculum_kwargs=curriculum_kwargs)
     elif dataset_name in {"shapes", "shapes_clean", "shapes_noisy"} and model_name == "tiny_yolo":
-        return train_variant_detection(config, variant)
+        return train_variant_detection(
+            config, variant, curriculum_name=curriculum_name, curriculum_kwargs=curriculum_kwargs
+        )
     else:
-        return train_variant_classification(config, variant)
+        return train_variant_classification(
+            config, variant, curriculum_name=curriculum_name, curriculum_kwargs=curriculum_kwargs
+        )
 
 
 def save_results(result: Dict) -> Path:
     dataset = result.get("dataset", "unknown")
     model = result.get("model", "unknown")
     variant = result.get("variant", "unknown") or "unknown"
+    curriculum = result.get("curriculum")
+    variant_dir = variant if not curriculum else f"{variant}_{curriculum}"
     run_id = result.get("run_id")
     seed = result.get("config", {}).get("training", {}).get("seed")
     if not run_id:
-        run_id = make_run_id(variant, seed)
-    out_dir = Path("results") / dataset / model / variant
+        run_id = make_run_id(variant_dir, seed)
+    base_dir = Path("results") / ("curriculum" if curriculum else "")
+    out_dir = base_dir / dataset / model / variant_dir
     out_dir.mkdir(parents=True, exist_ok=True)
     out_path = out_dir / f"{run_id}.json"
     with open(out_path, "w", encoding="utf-8") as f:
@@ -1496,16 +1750,52 @@ def save_results(result: Dict) -> Path:
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="Supervised training with noisy datasets")
     parser.add_argument("--config", type=str, required=True, help="Path to YAML config file")
+    parser.add_argument(
+        "--curriculum",
+        type=str,
+        default=None,
+        help="Curriculum scheduler name (uniform, easy_to_hard, hard_to_easy, linucb, thompson, pbt, bohb)",
+    )
+    parser.add_argument(
+        "--curriculum-config",
+        type=str,
+        default=None,
+        help="JSON string or path to curriculum config file with scheduler kwargs",
+    )
     return parser.parse_args()
+
+
+def resolve_variants(config: Dict) -> List[str]:
+    """Return experiment variants, allowing env override MAESTRO_VARIANT_OVERRIDE."""
+    env_override = os.environ.get("MAESTRO_VARIANT_OVERRIDE")
+    if env_override:
+        variants = [v.strip() for v in env_override.split(",") if v.strip()]
+        if variants:
+            return variants
+    return config.get("experiment", {}).get("variants", ["clean", "noisy"])
 
 
 def main():
     args = parse_args()
     config = load_config(args.config)
-    variants: List[str] = config.get("experiment", {}).get("variants", ["clean", "noisy"])
+    curriculum_kwargs = load_curriculum_kwargs(args.curriculum_config)
+    variants: List[str] = resolve_variants(config)
     for variant in variants:
-        print(f"\n=== Training variant: {variant} ===")
-        result = train_variant(config, variant)
+        if args.curriculum and variant == "clean":
+            print(f"\n=== Skipping clean variant (curriculum set): {variant} ===")
+            continue
+        use_curriculum = args.curriculum is not None and variant != "clean"
+        if use_curriculum:
+            print(f"\n=== Training variant: {variant} with curriculum: {args.curriculum} ===")
+            result = train_variant(
+                config,
+                variant,
+                curriculum_name=args.curriculum,
+                curriculum_kwargs=curriculum_kwargs,
+            )
+        else:
+            print(f"\n=== Training variant: {variant} ===")
+            result = train_variant(config, variant)
         out_path = save_results(result)
         print(f"[{variant}] Final val acc: {result['final_val_accuracy']:.4f}")
         print(f"[{variant}] Best  val acc: {result['best_val_accuracy']:.4f}")

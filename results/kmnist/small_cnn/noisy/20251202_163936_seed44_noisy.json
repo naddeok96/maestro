@@ -1,0 +1,206 @@
+{
+  "dataset": "kmnist",
+  "model": "small_cnn",
+  "variant": "noisy",
+  "curriculum": null,
+  "final_val_accuracy": 0.956,
+  "best_val_accuracy": 0.956,
+  "difficulty_accuracies": {
+    "easy": 0.999380332713666,
+    "medium": 0.9816246778082648,
+    "hard": 0.30374064837905235
+  },
+  "difficulty_macro_accuracy": 0.7615818863003277,
+  "history": [
+    {
+      "epoch": 1,
+      "train_loss": 1.1889759504318238,
+      "val_acc": 0.7102
+    },
+    {
+      "epoch": 2,
+      "train_loss": 0.6812323274294535,
+      "val_acc": 0.8111
+    },
+    {
+      "epoch": 3,
+      "train_loss": 0.5164170697212219,
+      "val_acc": 0.8521
+    },
+    {
+      "epoch": 4,
+      "train_loss": 0.4508123401641846,
+      "val_acc": 0.8738
+    },
+    {
+      "epoch": 5,
+      "train_loss": 0.4102119221051534,
+      "val_acc": 0.8922
+    },
+    {
+      "epoch": 6,
+      "train_loss": 0.3794090143839518,
+      "val_acc": 0.8939
+    },
+    {
+      "epoch": 7,
+      "train_loss": 0.35792140045166015,
+      "val_acc": 0.9124
+    },
+    {
+      "epoch": 8,
+      "train_loss": 0.3385916416327159,
+      "val_acc": 0.9172
+    },
+    {
+      "epoch": 9,
+      "train_loss": 0.3277000201543172,
+      "val_acc": 0.9216
+    },
+    {
+      "epoch": 10,
+      "train_loss": 0.31152582360903425,
+      "val_acc": 0.9302
+    },
+    {
+      "epoch": 11,
+      "train_loss": 0.2983014304796855,
+      "val_acc": 0.9311
+    },
+    {
+      "epoch": 12,
+      "train_loss": 0.2931182230472565,
+      "val_acc": 0.9363
+    },
+    {
+      "epoch": 13,
+      "train_loss": 0.2876657334804535,
+      "val_acc": 0.9378
+    },
+    {
+      "epoch": 14,
+      "train_loss": 0.28103988207181296,
+      "val_acc": 0.9386
+    },
+    {
+      "epoch": 15,
+      "train_loss": 0.2772802063306173,
+      "val_acc": 0.9397
+    },
+    {
+      "epoch": 16,
+      "train_loss": 0.2696621797561646,
+      "val_acc": 0.9429
+    },
+    {
+      "epoch": 17,
+      "train_loss": 0.26413037246068316,
+      "val_acc": 0.9439
+    },
+    {
+      "epoch": 18,
+      "train_loss": 0.2626343438307444,
+      "val_acc": 0.9455
+    },
+    {
+      "epoch": 19,
+      "train_loss": 0.25774769134521486,
+      "val_acc": 0.9471
+    },
+    {
+      "epoch": 20,
+      "train_loss": 0.25557515381177265,
+      "val_acc": 0.9471
+    },
+    {
+      "epoch": 21,
+      "train_loss": 0.25030222611427305,
+      "val_acc": 0.9501
+    },
+    {
+      "epoch": 22,
+      "train_loss": 0.25061116610368095,
+      "val_acc": 0.9501
+    },
+    {
+      "epoch": 23,
+      "train_loss": 0.24847015573978423,
+      "val_acc": 0.9536
+    },
+    {
+      "epoch": 24,
+      "train_loss": 0.24524331053098042,
+      "val_acc": 0.95
+    },
+    {
+      "epoch": 25,
+      "train_loss": 0.24364056466420492,
+      "val_acc": 0.9547
+    },
+    {
+      "epoch": 26,
+      "train_loss": 0.2423958503007889,
+      "val_acc": 0.9525
+    },
+    {
+      "epoch": 27,
+      "train_loss": 0.2416542771021525,
+      "val_acc": 0.9494
+    },
+    {
+      "epoch": 28,
+      "train_loss": 0.2375519853591919,
+      "val_acc": 0.953
+    },
+    {
+      "epoch": 29,
+      "train_loss": 0.2339595201730728,
+      "val_acc": 0.9538
+    },
+    {
+      "epoch": 30,
+      "train_loss": 0.23500135805606842,
+      "val_acc": 0.956
+    }
+  ],
+  "curriculum_history": null,
+  "config": {
+    "dataset": {
+      "name": "kmnist",
+      "num_classes": 10
+    },
+    "model": {
+      "name": "small_cnn"
+    },
+    "experiment": {
+      "variants": [
+        "clean",
+        "noisy"
+      ]
+    },
+    "training": {
+      "batch_size": 1024,
+      "num_epochs": 30,
+      "learning_rate": 0.001,
+      "weight_decay": 0.0,
+      "optimizer": "adam",
+      "seed": 44
+    },
+    "noise": {
+      "easy_frac": 0.7,
+      "medium_frac": 0.2,
+      "hard_frac": 0.1,
+      "p_med_label": 0.0,
+      "p_hard_label": 0.6
+    }
+  },
+  "metric_name": "accuracy",
+  "final_metric": 0.956,
+  "best_metric": 0.956,
+  "run_id": "20251202_163936_seed44_noisy",
+  "example_paths": [
+    "results/kmnist/small_cnn/noisy/20251202_163936_seed44_noisy_examples_classification.json",
+    "results/kmnist/small_cnn/noisy/20251202_163936_seed44_noisy_examples_grid.png",
+    "results/kmnist/small_cnn/noisy/20251202_163936_seed44_noisy_history.png"
+  ]
+}

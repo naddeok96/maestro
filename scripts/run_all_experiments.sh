@@ -75,7 +75,34 @@ mkdir -p "${LOG_DIR}"
 SESSION_PREFIX="all_"
 SESSIONS=()
 DONE_FILES=()
+SESSION_GPUS=()
 idx=0
+
+active_sessions_on_gpu() {
+  local gpu="$1"
+  local active=0
+  for i in "${!DONE_FILES[@]}"; do
+    if [[ "${SESSION_GPUS[$i]}" == "${gpu}" ]]; then
+      if [[ ! -f "${DONE_FILES[$i]}" ]]; then
+        active=$((active + 1))
+      fi
+    fi
+  done
+  echo "$active"
+}
+
+wait_for_idle_detection_gpu() {
+  local gpu
+  while :; do
+    for gpu in "${GPU_IDS[@]}"; do
+      if (( $(active_sessions_on_gpu "${gpu}") == 0 )); then
+        echo "${gpu}"
+        return
+      fi
+    done
+    sleep 5
+  done
+}
 
 launch_session() {
   local task="$1"
@@ -113,6 +140,7 @@ launch_session() {
   tmux new-session -d -s "${session}" -c "${ROOT_DIR}" "${cmd}"
   SESSIONS+=("${session}")
   DONE_FILES+=("${done_file}")
+  SESSION_GPUS+=("${gpu}")
 }
 
 # Queue all tasks and launch immediately to run in parallel.
@@ -122,7 +150,7 @@ for cfg in "${CLASS_CONFIGS_ARR[@]}"; do
   idx=$((idx + 1))
 done
 for cfg in "${DET_CONFIGS_ARR[@]}"; do
-  gpu=${GPU_IDS[$((idx % ${#GPU_IDS[@]}))]}
+  gpu=$(wait_for_idle_detection_gpu)
   launch_session "detection" "${cfg}" "${gpu}"
   idx=$((idx + 1))
 done

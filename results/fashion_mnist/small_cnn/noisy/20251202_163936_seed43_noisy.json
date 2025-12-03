@@ -1,0 +1,206 @@
+{
+  "dataset": "fashion_mnist",
+  "model": "small_cnn",
+  "variant": "noisy",
+  "curriculum": null,
+  "final_val_accuracy": 0.9105,
+  "best_val_accuracy": 0.9142,
+  "difficulty_accuracies": {
+    "easy": 0.9401143616390253,
+    "medium": 0.8681179061494155,
+    "hard": 0.2812965106664462
+  },
+  "difficulty_macro_accuracy": 0.6965095928182956,
+  "history": [
+    {
+      "epoch": 1,
+      "train_loss": 1.1619364336649576,
+      "val_acc": 0.7738
+    },
+    {
+      "epoch": 2,
+      "train_loss": 0.7824155730247497,
+      "val_acc": 0.8332
+    },
+    {
+      "epoch": 3,
+      "train_loss": 0.6953740519841513,
+      "val_acc": 0.8449
+    },
+    {
+      "epoch": 4,
+      "train_loss": 0.6520141755104065,
+      "val_acc": 0.8566
+    },
+    {
+      "epoch": 5,
+      "train_loss": 0.6222743941942851,
+      "val_acc": 0.8697
+    },
+    {
+      "epoch": 6,
+      "train_loss": 0.5889448148091634,
+      "val_acc": 0.8749
+    },
+    {
+      "epoch": 7,
+      "train_loss": 0.56583147204717,
+      "val_acc": 0.8818
+    },
+    {
+      "epoch": 8,
+      "train_loss": 0.5556075665156046,
+      "val_acc": 0.8805
+    },
+    {
+      "epoch": 9,
+      "train_loss": 0.5414811353047689,
+      "val_acc": 0.881
+    },
+    {
+      "epoch": 10,
+      "train_loss": 0.5297697486559549,
+      "val_acc": 0.8907
+    },
+    {
+      "epoch": 11,
+      "train_loss": 0.5173725025177002,
+      "val_acc": 0.893
+    },
+    {
+      "epoch": 12,
+      "train_loss": 0.5078047879854838,
+      "val_acc": 0.8933
+    },
+    {
+      "epoch": 13,
+      "train_loss": 0.4999265285650889,
+      "val_acc": 0.8958
+    },
+    {
+      "epoch": 14,
+      "train_loss": 0.49431944249471027,
+      "val_acc": 0.8973
+    },
+    {
+      "epoch": 15,
+      "train_loss": 0.4819151554584503,
+      "val_acc": 0.8872
+    },
+    {
+      "epoch": 16,
+      "train_loss": 0.4811163605372111,
+      "val_acc": 0.896
+    },
+    {
+      "epoch": 17,
+      "train_loss": 0.4719953358014425,
+      "val_acc": 0.8965
+    },
+    {
+      "epoch": 18,
+      "train_loss": 0.4673433868567149,
+      "val_acc": 0.9024
+    },
+    {
+      "epoch": 19,
+      "train_loss": 0.4611270181496938,
+      "val_acc": 0.9046
+    },
+    {
+      "epoch": 20,
+      "train_loss": 0.45664082441329956,
+      "val_acc": 0.9061
+    },
+    {
+      "epoch": 21,
+      "train_loss": 0.4536728424549103,
+      "val_acc": 0.9023
+    },
+    {
+      "epoch": 22,
+      "train_loss": 0.4517162019411723,
+      "val_acc": 0.9027
+    },
+    {
+      "epoch": 23,
+      "train_loss": 0.4420839247544607,
+      "val_acc": 0.9061
+    },
+    {
+      "epoch": 24,
+      "train_loss": 0.4379201022942861,
+      "val_acc": 0.9085
+    },
+    {
+      "epoch": 25,
+      "train_loss": 0.432214084370931,
+      "val_acc": 0.9112
+    },
+    {
+      "epoch": 26,
+      "train_loss": 0.4258609683831533,
+      "val_acc": 0.9116
+    },
+    {
+      "epoch": 27,
+      "train_loss": 0.42293844464619956,
+      "val_acc": 0.9075
+    },
+    {
+      "epoch": 28,
+      "train_loss": 0.42389326887130735,
+      "val_acc": 0.911
+    },
+    {
+      "epoch": 29,
+      "train_loss": 0.4155791838645935,
+      "val_acc": 0.9142
+    },
+    {
+      "epoch": 30,
+      "train_loss": 0.4141973220507304,
+      "val_acc": 0.9105
+    }
+  ],
+  "curriculum_history": null,
+  "config": {
+    "dataset": {
+      "name": "fashion_mnist",
+      "num_classes": 10
+    },
+    "model": {
+      "name": "small_cnn"
+    },
+    "experiment": {
+      "variants": [
+        "clean",
+        "noisy"
+      ]
+    },
+    "training": {
+      "batch_size": 1024,
+      "num_epochs": 30,
+      "learning_rate": 0.001,
+      "weight_decay": 0.0,
+      "optimizer": "adam",
+      "seed": 43
+    },
+    "noise": {
+      "easy_frac": 0.7,
+      "medium_frac": 0.2,
+      "hard_frac": 0.1,
+      "p_med_label": 0.0,
+      "p_hard_label": 0.6
+    }
+  },
+  "metric_name": "accuracy",
+  "final_metric": 0.9105,
+  "best_metric": 0.9142,
+  "run_id": "20251202_163936_seed43_noisy",
+  "example_paths": [
+    "results/fashion_mnist/small_cnn/noisy/20251202_163936_seed43_noisy_examples_classification.json",
+    "results/fashion_mnist/small_cnn/noisy/20251202_163936_seed43_noisy_examples_grid.png",
+    "results/fashion_mnist/small_cnn/noisy/20251202_163936_seed43_noisy_history.png"
+  ]
+}
