@@ -1,0 +1,26 @@
+dataset:
+  name: cifar10
+  num_classes: 10
+  num_channels: 3
+
+model:
+  name: medium_cnn
+  dropout: 0.3
+
+experiment:
+  variants: [clean, noisy]
+
+training:
+  batch_size: 128
+  num_epochs: 30
+  learning_rate: 0.001
+  weight_decay: 0.0005
+  optimizer: adam
+  seed: 123
+
+noise:
+  easy_frac: 0.7
+  medium_frac: 0.2
+  hard_frac: 0.1
+  p_med_label: 0.0
+  p_hard_label: 0.6

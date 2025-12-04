@@ -1,0 +1,45 @@
+{
+  "episode": {
+    "index": 103,
+    "task_type": "classification",
+    "config_path": "configs/experiments/fashion_mnist_small_cnn.yaml",
+    "policy_version": 0,
+    "num_steps": 5,
+    "episode_reward": 0.7299,
+    "episode_cost": 1570884.0,
+    "duration_sec": 21.71081304550171
+  },
+  "budget": {
+    "budget0": 1624420.0,
+    "spent": 1570884.0,
+    "violation": -53536.0,
+    "remaining": 53536,
+    "jitter_frac": 0.1
+  },
+  "metrics": {
+    "macro_acc": 0.8299,
+    "total_loss": 0.8242066255611051,
+    "mix_entropy": 1.7487131357192993,
+    "barrier_penalty": 7.404761265973638
+  },
+  "action": {
+    "lr": 0.0452154166996479,
+    "usage": 0.43399161100387573,
+    "mix": {
+      "clean": 0.26654472947120667,
+      "gaussian_only": 0.16859163343906403,
+      "blur_affine_color": 0.1210532858967781,
+      "color_only": 0.12390022724866867,
+      "blur_color": 0.1330367922782898,
+      "all_noise": 0.1868733912706375
+    }
+  },
+  "model": {
+    "num_params": 421642.0,
+    "flops_est": 8482304.0,
+    "skip_density": 0.0
+  },
+  "data": {
+    "num_groups": 6
+  }
+}

@@ -1,34 +1,14 @@
-===== scripts/run_baseline_curriculums.sh =====
+===== scripts/train_maestro.sh =====
 #!/usr/bin/env bash
 set -euo pipefail
 
 # Usage:
-#   ./scripts/run_baseline_curriculums.sh "0 1 2"
-# Run curriculum learning baselines across all noisy dataset/model pairs
+#   ./scripts/train_maestro.sh "0 1 2"
+#   ./scripts/train_maestro.sh ""        # CPU fallback
+# Launch MAESTRO meta-training across real student environments.
 
-if [[ $# -lt 1 ]]; then
-  echo "Usage: $0 \"<gpu_ids>\"" >&2
-  echo "Example: $0 \"0 1 2\"" >&2
-  exit 1
-fi
-
-GPU_IDS_STR="$1"
+GPU_IDS_STR="${1:-}"
 GPU_IDS=($GPU_IDS_STR)
-if [[ ${#GPU_IDS[@]} -eq 0 ]]; then
-  echo "No GPU IDs provided" >&2
-  exit 1
-fi
-MAX_PARALLEL=${#GPU_IDS[@]}
-
-CURRICULUMS=(
-  "uniform"
-  "easy_to_hard"
-  "hard_to_easy"
-  "linucb"
-  "thompson"
-  "pbt"
-  "bohb"
-)
 
 shopt -s nullglob
 CLASS_CONFIGS=(configs/experiments/*_small_cnn.yaml)
@@ -53,199 +33,32 @@ if [[ ! -d .venv ]]; then
   python3 -m venv .venv
 fi
 source .venv/bin/activate
-python -m pip install -U pip
-python -m pip install -r requirements.txt
+if [[ ! -f .venv/.deps_installed ]]; then
+  python -m pip install -U pip
+  python -m pip install -r requirements.txt
+  touch .venv/.deps_installed
+fi
 
-ROOT_DIR="$(pwd)"
-DONE_DIR="${ROOT_DIR}/.tmux_done_curriculum"
-mkdir -p "${DONE_DIR}"
-rm -f "${DONE_DIR}"/*.done
-LOG_DIR="${ROOT_DIR}/.tmux_logs"
-mkdir -p "${LOG_DIR}"
+BUDGET_JITTER_FRAC="${BUDGET_JITTER_FRAC:-0.10}"
 
-SESSION_PREFIX="curriculum_"
-SESSIONS=()
-DONE_FILES=()
-SESSION_GPUS=()
-idx=0
-
-active_sessions_on_gpu() {
-  local gpu="$1"
-  local active=0
-  for i in "${!DONE_FILES[@]}"; do
-    if [[ "${SESSION_GPUS[$i]}" == "${gpu}" ]]; then
-      if [[ ! -f "${DONE_FILES[$i]}" ]]; then
-        active=$((active + 1))
-      fi
-    fi
-  done
-  echo "$active"
-}
-
-wait_for_idle_detection_gpu() {
-  local gpu
-  while :; do
-    for gpu in "${GPU_IDS[@]}"; do
-      if (( $(active_sessions_on_gpu "${gpu}") == 0 )); then
-        echo "${gpu}"
-        return
-      fi
-    done
-    sleep 5
-  done
-}
-
-launch_curriculum_session() {
-  local task="$1"
-  local cfg="$2"
-  local curriculum="$3"
-  local gpu="$4"
-
-  local name
-  name=$(basename "$cfg")
-  name="${name%.*}"
-
-  local session="${SESSION_PREFIX}${task}_${name}_${curriculum}"
-  if tmux has-session -t "${session}" 2>/dev/null; then
-    echo "Killing existing session ${session}"
-    tmux kill-session -t "${session}"
-  fi
-
-  local done_file="${DONE_DIR}/${session}.done"
-  local log_file="${LOG_DIR}/${session}.log"
-  local cmd=""
-  local env_prefix="CUDA_VISIBLE_DEVICES=${gpu}"
-
-  if [[ "${task}" == "classification" ]]; then
-    cmd="source .venv/bin/activate && ${env_prefix} python -m maestro.training.train_supervised --config ${cfg} --curriculum ${curriculum}"
-  elif [[ "${task}" == "detection" ]]; then
-    cmd="source .venv/bin/activate && ${env_prefix} python -m maestro.training.train_shapes_detection --config ${cfg} --curriculum ${curriculum}"
-  else
-    cmd="source .venv/bin/activate && ${env_prefix} python -m maestro.training.train_ner --config ${cfg} --curriculum ${curriculum}"
-  fi
-
-  cmd="set -euo pipefail; ${cmd} 2>&1 | tee \"${log_file}\"; status=\${PIPESTATUS[0]}; echo \${status} > \"${done_file}\"; echo \"${session} finished with status \${status}. Session left open.\"; exec bash"
-
-  echo "Launching ${session} (task=${task}, curriculum=${curriculum}) on GPU ${gpu} with config ${cfg}"
-  tmux new-session -d -s "${session}" -c "${ROOT_DIR}" "${cmd}"
-  SESSIONS+=("${session}")
-  DONE_FILES+=("${done_file}")
-  SESSION_GPUS+=("${gpu}")
-}
-
-launch_standard_session() {
-  local task="$1"
-  local cfg="$2"
-  local gpu="$3"
-
-  local name
-  name=$(basename "$cfg")
-  name="${name%.*}"
-
-  local session="${SESSION_PREFIX}${task}_${name}_standard"
-  if tmux has-session -t "${session}" 2>/dev/null; then
-    echo "Killing existing session ${session}"
-    tmux kill-session -t "${session}"
-  fi
-
-  local done_file="${DONE_DIR}/${session}.done"
-  local log_file="${LOG_DIR}/${session}.log"
-  local env_prefix="CUDA_VISIBLE_DEVICES=${gpu} MAESTRO_VARIANT_OVERRIDE=noisy"
-  local cmd=""
-
-  if [[ "${task}" == "classification" ]]; then
-    cmd="source .venv/bin/activate && ${env_prefix} python -m maestro.training.train_supervised --config ${cfg}"
-  elif [[ "${task}" == "detection" ]]; then
-    cmd="source .venv/bin/activate && ${env_prefix} python -m maestro.training.train_shapes_detection --config ${cfg}"
-  else
-    cmd="source .venv/bin/activate && ${env_prefix} python -m maestro.training.train_ner --config ${cfg}"
-  fi
-
-  cmd="set -euo pipefail; ${cmd} 2>&1 | tee \"${log_file}\"; status=\${PIPESTATUS[0]}; echo \${status} > \"${done_file}\"; echo \"${session} finished with status \${status}. Session left open.\"; exec bash"
-
-  echo "Launching ${session} (task=${task}, curriculum=standard) on GPU ${gpu} with config ${cfg}"
-  tmux new-session -d -s "${session}" -c "${ROOT_DIR}" "${cmd}"
-  SESSIONS+=("${session}")
-  DONE_FILES+=("${done_file}")
-  SESSION_GPUS+=("${gpu}")
-}
-
-echo "=== Launching curriculum experiments ==="
-echo "Curriculums: ${CURRICULUMS[*]}"
+echo "=== Starting MAESTRO meta-training ==="
 echo "GPUs: ${GPU_IDS[*]}"
+echo "Classification configs: ${#CLASS_CONFIGS[@]}"
+echo "Detection configs: ${#DET_CONFIGS[@]}"
+echo "NER configs: ${#NER_CONFIGS[@]}"
+echo "Budget jitter frac: ${BUDGET_JITTER_FRAC}"
 echo ""
 
-for curriculum in "${CURRICULUMS[@]}"; do
-  for cfg in "${CLASS_CONFIGS[@]}"; do
-    gpu=${GPU_IDS[$((idx % ${#GPU_IDS[@]}))]}
-    launch_curriculum_session "classification" "${cfg}" "${curriculum}" "${gpu}"
-    idx=$((idx + 1))
-  done
-
-  for cfg in "${DET_CONFIGS[@]}"; do
-    gpu=$(wait_for_idle_detection_gpu)
-    launch_curriculum_session "detection" "${cfg}" "${curriculum}" "${gpu}"
-    idx=$((idx + 1))
-  done
-
-  for cfg in "${NER_CONFIGS[@]}"; do
-    gpu=${GPU_IDS[$((idx % ${#GPU_IDS[@]}))]}
-    launch_curriculum_session "ner" "${cfg}" "${curriculum}" "${gpu}"
-    idx=$((idx + 1))
-  done
-done
+python -m maestro.training.train_maestro \
+  --gpu-ids "${GPU_IDS_STR}" \
+  --class-configs "${CLASS_CONFIGS[@]}" \
+  --det-configs "${DET_CONFIGS[@]}" \
+  --ner-configs "${NER_CONFIGS[@]}" \
+  --budget-jitter-frac "${BUDGET_JITTER_FRAC}"
 
 echo ""
-echo "=== Launching standard (no curriculum) baselines on noisy only ==="
-for cfg in "${CLASS_CONFIGS[@]}"; do
-  gpu=${GPU_IDS[$((idx % ${#GPU_IDS[@]}))]}
-  launch_standard_session "classification" "${cfg}" "${gpu}"
-  idx=$((idx + 1))
-done
-
-for cfg in "${DET_CONFIGS[@]}"; do
-  gpu=$(wait_for_idle_detection_gpu)
-  launch_standard_session "detection" "${cfg}" "${gpu}"
-  idx=$((idx + 1))
-done
-
-for cfg in "${NER_CONFIGS[@]}"; do
-  gpu=${GPU_IDS[$((idx % ${#GPU_IDS[@]}))]}
-  launch_standard_session "ner" "${cfg}" "${gpu}"
-  idx=$((idx + 1))
-done
-
-echo ""
-echo "Launched ${#SESSIONS[@]} curriculum training sessions"
-echo "Waiting for all runs to finish..."
-
-while :; do
-  pending=0
-  for done_file in "${DONE_FILES[@]}"; do
-    if [[ ! -f "${done_file}" ]]; then
-      pending=1
-      break
-    fi
-  done
-  # Build dynamic summary as results arrive
-  if [[ -d results ]]; then
-    python scripts/collect_curriculum_results.py --quiet || true
-  fi
-  if [[ $pending -eq 0 ]]; then
-    break
-  fi
-  sleep 10
-done
-
-echo ""
-echo "All curriculum sessions completed!"
-echo "Collecting aggregated results..."
-python scripts/collect_curriculum_results.py
-
-echo ""
-echo "✓ Curriculum experiments complete"
-echo "  Results saved to: results/curriculum_summary.csv"
-echo "  Individual results in: results/curriculum/<dataset>/<model>/"
+echo "✓ MAESTRO meta-training finished."
+echo "  See stdout for the run-specific log directory (contains run_manifest.json)."
 
 ===== configs/experiments/atis_mini_bilstm.yaml =====
 dataset:
@@ -456,1152 +269,1825 @@ training:
   nms_iou_thresh: 0.5
   match_iou_thresh: 0.5
 
-===== maestro/training/train_ner.py =====
-"""Training entrypoint for ATIS-mini NER with a BiLSTM tagger."""
-
+===== maestro/training/train_maestro.py =====
 from __future__ import annotations
 
 import argparse
 import json
-import os
+import math
 import random
-from collections import defaultdict
-from datetime import datetime
+import shutil
+import time
 from pathlib import Path
-from typing import Callable, Dict, List, Optional
+from typing import Dict, List, Sequence
 
-import matplotlib
-
-matplotlib.use("Agg")
-import matplotlib.pyplot as plt
-import numpy as np
 import torch
-import yaml
+import torch.multiprocessing as mp
 import torch.nn.functional as F
-from sklearn.metrics import f1_score
-from torch import optim
-from torch.utils.data import DataLoader
-from tqdm import tqdm
 
-from maestro.datasets import get_dataset
-from maestro.datasets.noise import Difficulty
-from maestro.models import get_model
-from maestro.training.curriculum_dataloader import create_curriculum_dataloader
-from maestro.training.curriculum_schedulers import SegmentMetrics, get_scheduler
-
-
-def make_run_id(seed: int | None, suffix: str | None = None) -> str:
-    run_id = datetime.now().strftime("%Y%m%d_%H%M%S")
-    if seed is not None and suffix:
-        return f"{run_id}_seed{seed}_{suffix}"
-    if seed is not None:
-        return f"{run_id}_seed{seed}"
-    if suffix:
-        return f"{run_id}_{suffix}"
-    return run_id
-
-
-def set_seed(seed: int | None) -> None:
-    if seed is None:
-        return
-    random.seed(seed)
-    np.random.seed(seed)
-    torch.manual_seed(seed)
-    torch.cuda.manual_seed_all(seed)
-    torch.backends.cudnn.deterministic = True
-    torch.backends.cudnn.benchmark = False
-
-
-def load_config(path: str) -> Dict:
-    with open(path, "r", encoding="utf-8") as f:
-        return yaml.safe_load(f)
-
-
-def load_curriculum_kwargs(arg: Optional[str]) -> Dict:
-    """Parse curriculum config from JSON string or path."""
-    if not arg:
-        return {}
-    path = Path(arg)
-    if path.exists():
-        with path.open("r", encoding="utf-8") as f:
-            return json.load(f)
-    try:
-        return json.loads(arg)
-    except Exception:
-        print(f"[curriculum] Unable to parse curriculum config: {arg}. Using defaults.")
-        return {}
-
-
-def save_history_plots(
-    history: List[Dict],
-    run_dir: Path,
-    run_id: str,
-) -> str | None:
-    """
-    Given a per-epoch history (list of dicts with 'epoch' and metric keys),
-    create a single PNG with one subplot per metric (excluding 'epoch').
-
-    Returns:
-        The string path to the saved image, or None if history is empty
-        or metrics are not plottable.
-    """
-    if not history:
-        return None
-
-    epochs = [h.get("epoch", i + 1) for i, h in enumerate(history)]
-
-    all_keys = set()
-    for h in history:
-        all_keys.update(h.keys())
-    metric_keys = sorted(k for k in all_keys if k != "epoch")
-
-    metric_values: Dict[str, List[float]] = {}
-    for key in metric_keys:
-        vals = [h.get(key) for h in history]
-        if any(v is not None for v in vals):
-            metric_values[key] = vals
-
-    if not metric_values:
-        return None
-
-    import math
-
-    num_metrics = len(metric_values)
-    n_cols = min(3, num_metrics)
-    n_rows = math.ceil(num_metrics / n_cols)
-
-    fig, axes = plt.subplots(n_rows, n_cols, figsize=(4 * n_cols, 3 * n_rows))
-    axes = np.array(axes).reshape(-1)
-
-    for ax_idx, (metric_name, vals) in enumerate(metric_values.items()):
-        ax = axes[ax_idx]
-        y = [float(v) if v is not None else np.nan for v in vals]
-        ax.plot(epochs, y, marker="o", linewidth=1.5)
-        ax.set_title(metric_name, fontsize=10)
-        ax.set_xlabel("epoch")
-        ax.grid(True, linestyle="--", alpha=0.3)
-
-    for ax in axes[len(metric_values) :]:
-        ax.axis("off")
-
-    fig.tight_layout()
-    run_dir.mkdir(parents=True, exist_ok=True)
-    out_path = run_dir / f"{run_id}_history.png"
-    fig.savefig(out_path, dpi=200, bbox_inches="tight")
-    plt.close(fig)
-
-    return str(out_path)
-
-
-def auto_adjust_batch_size(training_cfg: Dict) -> int:
-    base = training_cfg.get("batch_size", 32)
-    override = os.environ.get("BATCH_SIZE_OVERRIDE")
-    if override:
-        try:
-            base = int(override)
-            print(f"[batch-size] Using override batch size: {base}")
-        except ValueError:
-            print(f"[batch-size] Invalid BATCH_SIZE_OVERRIDE={override}, ignoring.")
-    multiplier = float(os.environ.get("BATCH_SIZE_MULTIPLIER", "1.0"))
-    base = max(1, int(base * multiplier))
-    training_cfg["batch_size"] = base
-    return base
-
-
-def compute_ner_class_weights(
-    dataset,
-    num_tags: int,
-    o_tag_id: int | None = None,
-    o_tag_weight_multiplier: float = 0.3,
-    power: float = 0.5,
-) -> torch.Tensor:
-    """Compute inverse-frequency weights with extra down-weighting for 'O'."""
-    counts = torch.zeros(num_tags, dtype=torch.float)
-    for i in range(len(dataset)):
-        tokens, labels = dataset[i][:2]
-        for lab in labels:
-            counts[int(lab.item())] += 1
-    counts = counts.clamp(min=1.0)
-    weights = counts.pow(-power)
-    weights /= weights.mean()
-    if o_tag_id is not None:
-        weights[o_tag_id] *= o_tag_weight_multiplier
-    return weights
-
-
-def token_focal_loss(
-    logits: torch.Tensor,
-    targets: torch.Tensor,
-    gamma: float = 2.0,
-    weight: torch.Tensor | None = None,
-    ignore_index: int = -100,
-) -> torch.Tensor:
-    log_probs = F.log_softmax(logits, dim=-1)
-    probs = log_probs.exp()
-    valid_mask = targets != ignore_index
-    if not valid_mask.any():
-        return logits.new_tensor(0.0)
-    log_probs = log_probs[valid_mask]
-    probs = probs[valid_mask]
-    targets = targets[valid_mask].long()
-    one_hot = F.one_hot(targets, num_classes=log_probs.size(-1)).float()
-    pt = (probs * one_hot).sum(dim=-1)
-    focal_factor = (1 - pt).pow(gamma)
-    ce = -(log_probs * one_hot)
-    if weight is not None:
-        ce = ce * weight.to(logits.device)
-    loss = (focal_factor.unsqueeze(-1) * ce).sum(dim=-1)
-    return loss.mean()
-
-
-def apply_confidence_threshold(
-    logits: torch.Tensor,
-    preds: torch.Tensor,
-    mask: torch.Tensor | None,
-    o_tag_id: int | None,
-    threshold: float,
-) -> torch.Tensor:
-    if o_tag_id is None or threshold <= 0:
-        return preds
-    probs = torch.softmax(logits, dim=-1)
-    pred_probs = probs.gather(-1, preds.unsqueeze(-1)).squeeze(-1)
-    below = pred_probs < threshold
-    if mask is not None:
-        below = below & mask
-    adjusted = preds.clone()
-    adjusted[below] = o_tag_id
-    return adjusted
-
-
-def crf_label_smoothing_loss(
-    emissions: torch.Tensor,
-    labels: torch.Tensor,
-    mask: torch.Tensor,
-    smoothing: float,
-) -> torch.Tensor:
-    smoothing = float(max(0.0, smoothing))
-    if smoothing <= 0:
-        return emissions.new_tensor(0.0)
-    num_tags = emissions.size(-1)
-    smoothed = torch.full(
-        (*labels.shape, num_tags),
-        fill_value=smoothing / num_tags,
-        device=emissions.device,
-    )
-    smoothed.scatter_(-1, labels.unsqueeze(-1), (1 - smoothing) + smoothing / num_tags)
-    log_probs = F.log_softmax(emissions, dim=-1)
-    token_loss = -(smoothed * log_probs).sum(dim=-1)
-    token_loss = (token_loss * mask.float()).sum() / mask.float().sum().clamp(min=1.0)
-    return token_loss
-
-
-def _tune_batch_size_ner(
-    model: torch.nn.Module,
-    dataset,
-    training_cfg: Dict,
-    device: torch.device,
-    loss_fn: Callable[[torch.Tensor, torch.Tensor, torch.Tensor], torch.Tensor],
-    pad_id: int,
-    label_pad_id: int,
-) -> int:
-    if os.environ.get("AUTO_MAX_BATCH", "1").lower() not in {"1", "true", "yes"}:
-        return training_cfg.get("batch_size", 32)
-
-    base = training_cfg.get("batch_size", 32)
-    max_factor = int(os.environ.get("AUTO_MAX_BATCH_MAX_FACTOR", "8"))
-    candidate = base
-    best: int | None = None
-    max_candidate = max(base * max_factor, base)
-    tokens = labels = lengths = logits = loss = loader = None
-
-    def collate(batch):
-        return ner_collate(batch, pad_id, label_pad_id)
-
-    while 1 <= candidate <= max_candidate:
-        try:
-            loader = DataLoader(
-                dataset,
-                batch_size=candidate,
-                shuffle=False,
-                num_workers=0,
-                collate_fn=collate,
-            )
-            tokens, labels, lengths = next(iter(loader))
-            tokens = tokens.to(device)
-            labels = labels.to(device)
-            lengths = lengths.to(device)
-            model.train()
-            model.zero_grad(set_to_none=True)
-            logits = model(tokens, lengths)
-            loss = loss_fn(logits, labels, lengths)
-            loss.backward()
-            del loader, tokens, labels, lengths, logits, loss
-            if device.type == "cuda":
-                torch.cuda.empty_cache()
-            best = candidate
-            candidate *= 2
-        except RuntimeError as e:
-            if "out of memory" in str(e).lower():
-                if device.type == "cuda":
-                    torch.cuda.empty_cache()
-                # If even the starting point does not fit, shrink and retry.
-                if best is None and candidate > 1:
-                    candidate = max(candidate // 2, 1)
-                    continue
-                break
-            raise
-        finally:
-            loader = None
-            tokens = None
-            labels = None
-            lengths = None
-            logits = None
-            loss = None
-    if best is None:
-        best = max(1, min(candidate, base))
-        print(f"[batch-size] Unable to fit batch size {base}, falling back to {best}")
-    elif best != base:
-        print(f"[batch-size] AUTO_MAX_BATCH enabled: {base} -> {best}")
-    training_cfg["batch_size"] = best
-    return best
-
-
-def ner_collate(batch, pad_id: int, label_pad_id: int):
-    if batch and len(batch[0]) == 3:
-        tokens, labels, diffs = zip(*batch)
-    else:
-        tokens, labels = zip(*batch)
-        diffs = None
-    lengths = torch.tensor([len(seq) for seq in tokens], dtype=torch.long)
-    max_len = int(lengths.max().item())
-    token_batch = torch.full((len(batch), max_len), pad_id, dtype=torch.long)
-    label_batch = torch.full((len(batch), max_len), label_pad_id, dtype=torch.long)
-    for i, (tok, lab) in enumerate(zip(tokens, labels)):
-        token_batch[i, : len(tok)] = tok
-        label_batch[i, : len(lab)] = lab
-    if diffs is None:
-        return token_batch, label_batch, lengths
-    return token_batch, label_batch, lengths, list(diffs)
-
-
-def _extract_spans_from_ids(
-    label_ids: torch.Tensor,
-    id_to_label: Dict[int, str],
-    label_pad_id: int,
-    min_span_len: int = 1,
-    max_span_len: int | None = None,
-) -> set[tuple[int, int, str]]:
-    """Convert a sequence of label ids into BIO spans (start, end, label)."""
-    spans: set[tuple[int, int, str]] = set()
-    curr_label = None
-    start = None
-    seq = [id_to_label.get(int(x), "O") for x in label_ids.tolist() if int(x) != label_pad_id]
-    for idx, tag in enumerate(seq):
-        if tag.startswith("B-"):
-            if curr_label is not None:
-                spans.add((start, idx - 1, curr_label))
-            curr_label = tag[2:]
-            start = idx
-        elif tag.startswith("I-"):
-            ent = tag[2:]
-            if curr_label is None or ent != curr_label:
-                if curr_label is not None:
-                    spans.add((start, idx - 1, curr_label))
-                curr_label = ent
-                start = idx
-        else:
-            if curr_label is not None:
-                spans.add((start, idx - 1, curr_label))
-                curr_label = None
-                start = None
-    if curr_label is not None:
-        spans.add((start, len(seq) - 1, curr_label))
-    filtered: set[tuple[int, int, str]] = set()
-    for s in spans:
-        length = s[1] - s[0] + 1
-        if length < min_span_len:
-            continue
-        if max_span_len is not None and length > max_span_len:
-            continue
-        if s[2] != "O":
-            filtered.add(s)
-    return filtered
-
-
-def run_epoch(
-    model: torch.nn.Module,
-    loader: DataLoader,
-    optimizer: optim.Optimizer | None,
-    device: torch.device,
-    loss_fn: Callable[[torch.Tensor, torch.Tensor, torch.Tensor], torch.Tensor],
-    label_pad_id: int,
-    id_to_label: Dict[int, str],
-    o_tag_id: int | None = None,
-    confidence_threshold: float = 0.0,
-    min_span_len: int = 1,
-    max_span_len: int | None = None,
-) -> Dict[str, float]:
-    train_mode = optimizer is not None
-    model.train(train_mode)
-    total_loss = 0.0
-    total_samples = 0
-    total_tokens = 0
-    total_correct = 0
-    tp = fp = fn = 0
-    token_true_parts: List[torch.Tensor] = []
-    token_pred_parts: List[torch.Tensor] = []
-
-    for batch in tqdm(loader, desc="train" if train_mode else "val"):
-        if len(batch) == 4:
-            tokens, labels, lengths, _diffs = batch
-        else:
-            tokens, labels, lengths = batch
-        tokens = tokens.to(device)
-        labels = labels.to(device)
-        lengths = lengths.to(device)
-
-        logits = model(tokens, lengths)
-        loss = loss_fn(logits, labels, lengths)
-
-        if train_mode:
-            optimizer.zero_grad()
-            loss.backward()
-            optimizer.step()
-
-        mask = labels != label_pad_id
-        if getattr(model, "use_crf", False) and getattr(model, "crf", None) is not None:
-            preds = model.decode(logits, mask=mask)
-        else:
-            preds = logits.argmax(dim=-1)
-        if confidence_threshold > 0:
-            preds = apply_confidence_threshold(logits, preds, mask, o_tag_id, confidence_threshold)
-        total_correct += ((preds == labels) & mask).sum().item()
-        total_tokens += mask.sum().item()
-        labels_masked = labels[mask]
-        preds_masked = preds[mask]
-        if labels_masked.numel() > 0:
-            token_true_parts.append(labels_masked.detach().cpu())
-            token_pred_parts.append(preds_masked.detach().cpu())
-
-        # Span-level bookkeeping.
-        for pred_seq, gold_seq, seq_len in zip(preds, labels, lengths):
-            L = int(seq_len.item())
-            pred_seq = pred_seq[:L]
-            gold_seq = gold_seq[:L]
-            pred_spans = _extract_spans_from_ids(
-                pred_seq,
-                id_to_label,
-                label_pad_id,
-                min_span_len=min_span_len,
-                max_span_len=max_span_len,
-            )
-            gold_spans = _extract_spans_from_ids(
-                gold_seq,
-                id_to_label,
-                label_pad_id,
-                min_span_len=min_span_len,
-                max_span_len=max_span_len,
-            )
-            tp += len(pred_spans & gold_spans)
-            fp += len(pred_spans - gold_spans)
-            fn += len(gold_spans - pred_spans)
-
-        batch_size = tokens.size(0)
-        total_loss += loss.item() * batch_size
-        total_samples += batch_size
-
-    avg_loss = total_loss / max(total_samples, 1)
-    token_acc = total_correct / max(total_tokens, 1)
-    macro_f1 = 0.0
-    micro_f1 = 0.0
-    if token_true_parts:
-        y_true = torch.cat(token_true_parts).numpy()
-        y_pred = torch.cat(token_pred_parts).numpy()
-        macro_f1 = float(f1_score(y_true, y_pred, average="macro", zero_division=0))
-        micro_f1 = float(f1_score(y_true, y_pred, average="micro", zero_division=0))
-    precision = tp / max(tp + fp, 1)
-    recall = tp / max(tp + fn, 1)
-    f1 = 0.0 if precision + recall == 0 else 2 * precision * recall / (precision + recall)
-    return {
-        "loss": avg_loss,
-        "token_acc": token_acc,
-        "macro_f1": macro_f1,
-        "micro_f1": micro_f1,
-        "span_precision": precision,
-        "span_recall": recall,
-        "span_f1": f1,
-    }
-
-
-def evaluate_ner_by_difficulty(
-    model: torch.nn.Module,
-    dataset,
-    device: torch.device,
-    pad_id: int,
-    label_pad_id: int,
-    batch_size: int,
-    num_workers: int,
-    id_to_label: Dict[int, str],
-    o_tag_id: int | None = None,
-    confidence_threshold: float = 0.0,
-    min_span_len: int = 1,
-    max_span_len: int | None = None,
-):
-    """Compute token accuracy per difficulty on noisy ATIS variants."""
-    if not getattr(dataset, "difficulties", None):
-        return None
-    original_flag = getattr(dataset, "return_difficulty", False)
-    dataset.return_difficulty = True
-    collate = lambda batch: ner_collate(batch, pad_id, label_pad_id)
-    loader = DataLoader(
-        dataset,
-        batch_size=batch_size,
-        shuffle=False,
-        num_workers=num_workers,
-        pin_memory=device.type == "cuda",
-        collate_fn=collate,
-    )
-    stats = {d.value: {"correct": 0, "total": 0, "tp": 0, "fp": 0, "fn": 0} for d in Difficulty}
-    model.eval()
-    use_crf = getattr(model, "use_crf", False) and getattr(model, "crf", None) is not None
-    with torch.no_grad():
-        for tokens, labels, lengths, diffs in loader:
-            tokens = tokens.to(device)
-            labels = labels.to(device)
-            lengths = lengths.to(device)
-            logits = model(tokens, lengths)
-            mask = labels != label_pad_id
-            if use_crf:
-                preds = model.decode(logits, mask=mask)
-            else:
-                preds = logits.argmax(dim=-1)
-            if confidence_threshold > 0:
-                preds = apply_confidence_threshold(logits, preds, mask, o_tag_id, confidence_threshold)
-            mask = labels != label_pad_id
-            for idx, diff in enumerate(diffs):
-                key = diff if isinstance(diff, str) else getattr(diff, "value", str(diff))
-                seq_len = int(lengths[idx].item())
-                seq_mask = mask[idx, :seq_len]
-                correct = ((preds[idx, :seq_len] == labels[idx, :seq_len]) & seq_mask).sum().item()
-                total = seq_mask.sum().item()
-                stats.setdefault(key, {"correct": 0, "total": 0, "tp": 0, "fp": 0, "fn": 0})
-                stats[key]["correct"] += correct
-                stats[key]["total"] += total
-                pred_spans = _extract_spans_from_ids(
-                    preds[idx, :seq_len],
-                    id_to_label,
-                    label_pad_id,
-                    min_span_len=min_span_len,
-                    max_span_len=max_span_len,
-                )
-                gold_spans = _extract_spans_from_ids(
-                    labels[idx, :seq_len],
-                    id_to_label,
-                    label_pad_id,
-                    min_span_len=min_span_len,
-                    max_span_len=max_span_len,
-                )
-                stats[key]["tp"] += len(pred_spans & gold_spans)
-                stats[key]["fp"] += len(pred_spans - gold_spans)
-                stats[key]["fn"] += len(gold_spans - pred_spans)
-    dataset.return_difficulty = original_flag
-    per_span_f1 = {}
-    per_token_acc = {}
-    macro_acc = None
-    macro_f1 = None
-    if stats:
-        for k, v in stats.items():
-            acc = v["correct"] / max(v["total"], 1)
-            precision = v["tp"] / max(v["tp"] + v["fp"], 1)
-            recall = v["tp"] / max(v["tp"] + v["fn"], 1)
-            f1 = 0.0 if precision + recall == 0 else 2 * precision * recall / (precision + recall)
-            per_span_f1[k] = f1
-            per_token_acc[k] = acc
-        macro_acc = sum(per_token_acc.values()) / len(per_token_acc)
-        macro_f1 = sum(per_span_f1.values()) / len(per_span_f1)
-    return {
-        "per_difficulty_span_f1": per_span_f1,
-        "per_difficulty_token_acc": per_token_acc,
-        "macro_accuracy": macro_acc,
-        "macro_span_f1": macro_f1,
-    }
-
-
-def save_ner_examples(
-    model: torch.nn.Module,
-    loader: DataLoader,
-    device: torch.device,
-    id_to_token: Dict[int, str],
-    id_to_label: Dict[int, str],
-    run_dir: Path,
-    run_id: str,
-    num_examples: int = 20,
-    sample_randomly: bool = True,
-    seed: int | None = None,
-    o_tag_id: int | None = None,
-    confidence_threshold: float = 0.0,
-) -> List[str]:
-    """Save a handful of val predictions as JSON for quick inspection."""
-    model.eval()
-    rng = random.Random(seed)
-    examples = []
-    with torch.no_grad():
-        for tokens, labels, lengths in loader:
-            tokens = tokens.to(device)
-            labels = labels.to(device)
-            lengths = lengths.to(device)
-            logits = model(tokens, lengths)
-            mask = (
-                torch.arange(logits.size(1), device=logits.device).unsqueeze(0)
-                < lengths.unsqueeze(1)
-            )
-            if getattr(model, "use_crf", False) and getattr(model, "crf", None) is not None:
-                preds = model.decode(logits, mask=mask)
-            else:
-                preds = logits.argmax(dim=-1)
-            if confidence_threshold > 0:
-                preds = apply_confidence_threshold(logits, preds, mask, o_tag_id, confidence_threshold)
-            batch_size = tokens.size(0)
-            for b in range(batch_size):
-                length = int(lengths[b].item())
-                tok_ids = tokens[b, :length].tolist()
-                true_ids = labels[b, :length].tolist()
-                pred_ids = preds[b, :length].tolist()
-                examples.append(
-                    {
-                        "tokens": [id_to_token.get(t, str(t)) for t in tok_ids],
-                        "labels": [id_to_label.get(l, str(l)) for l in true_ids],
-                        "preds": [id_to_label.get(p, str(p)) for p in pred_ids],
-                    }
-                )
-    if sample_randomly:
-        rng.shuffle(examples)
-    selected = examples[:num_examples]
-    run_dir.mkdir(parents=True, exist_ok=True)
-    ex_path = run_dir / f"{run_id}_examples_ner.json"
-    with ex_path.open("w", encoding="utf-8") as f:
-        json.dump(selected, f, indent=2)
-    return [str(ex_path)]
-
-
-def save_span_confusion(
-    model: torch.nn.Module,
-    loader: DataLoader,
-    device: torch.device,
-    id_to_label: Dict[int, str],
-    label_pad_id: int,
-    run_dir: Path,
-    run_id: str,
-    o_tag_id: int | None = None,
-    confidence_threshold: float = 0.0,
-    min_span_len: int = 1,
-    max_span_len: int | None = None,
-) -> str:
-    """Compute span-level confusion to highlight over/under-predicted labels."""
-    model.eval()
-    gold_counts: dict[str, int] = defaultdict(int)
-    pred_counts: dict[str, int] = defaultdict(int)
-    correct_counts: dict[str, int] = defaultdict(int)
-    spurious_counts: dict[str, int] = defaultdict(int)
-    missed_counts: dict[str, int] = defaultdict(int)
-    label_confusions: dict[tuple[str, str], int] = defaultdict(int)
-
-    with torch.no_grad():
-        for tokens, labels, lengths in loader:
-            tokens = tokens.to(device)
-            labels = labels.to(device)
-            lengths = lengths.to(device)
-            logits = model(tokens, lengths)
-            mask = labels != label_pad_id
-            if getattr(model, "use_crf", False) and getattr(model, "crf", None) is not None:
-                preds = model.decode(logits, mask=mask)
-            else:
-                preds = logits.argmax(dim=-1)
-            if confidence_threshold > 0:
-                preds = apply_confidence_threshold(logits, preds, mask, o_tag_id, confidence_threshold)
-            for b in range(tokens.size(0)):
-                seq_len = int(lengths[b].item())
-                pred_seq = preds[b, :seq_len]
-                gold_seq = labels[b, :seq_len]
-                pred_spans = _extract_spans_from_ids(
-                    pred_seq,
-                    id_to_label,
-                    label_pad_id,
-                    min_span_len=min_span_len,
-                    max_span_len=max_span_len,
-                )
-                gold_spans = _extract_spans_from_ids(
-                    gold_seq,
-                    id_to_label,
-                    label_pad_id,
-                    min_span_len=min_span_len,
-                    max_span_len=max_span_len,
-                )
-
-                matched = pred_spans & gold_spans
-                for _s, _e, label in gold_spans:
-                    gold_counts[label] += 1
-                for _s, _e, label in pred_spans:
-                    pred_counts[label] += 1
-                for _s, _e, label in matched:
-                    correct_counts[label] += 1
-                for _s, _e, label in pred_spans - matched:
-                    spurious_counts[label] += 1
-                for _s, _e, label in gold_spans - matched:
-                    missed_counts[label] += 1
-
-                gold_lookup = {(s[0], s[1]): s[2] for s in gold_spans}
-                for span in pred_spans:
-                    key = (span[0], span[1])
-                    if key in gold_lookup and gold_lookup[key] != span[2]:
-                        label_confusions[(gold_lookup[key], span[2])] += 1
-
-    def _sorted_dict(d: dict) -> dict:
-        return {k: v for k, v in sorted(d.items(), key=lambda kv: kv[1], reverse=True) if v > 0}
-
-    confusions_sorted = [
-        {"gold": g, "pred": p, "count": c}
-        for (g, p), c in sorted(label_confusions.items(), key=lambda kv: kv[1], reverse=True)
-        if c > 0
-    ]
-    diag = {
-        "gold_counts": _sorted_dict(gold_counts),
-        "pred_counts": _sorted_dict(pred_counts),
-        "correct_counts": _sorted_dict(correct_counts),
-        "spurious_counts": _sorted_dict(spurious_counts),
-        "missed_counts": _sorted_dict(missed_counts),
-        "label_confusions": confusions_sorted,
-    }
-    run_dir.mkdir(parents=True, exist_ok=True)
-    out_path = run_dir / f"{run_id}_span_confusion.json"
-    with out_path.open("w", encoding="utf-8") as f:
-        json.dump(diag, f, indent=2)
-    return str(out_path)
-
-
-def save_results(result: Dict) -> Path:
-    dataset = result.get("dataset", "atis_mini")
-    model = result.get("model", "bilstm_tagger")
-    variant = result.get("variant")
-    curriculum = result.get("curriculum")
-    variant_dir = variant if not curriculum else f"{variant}_{curriculum}"
-    run_id = result.get("run_id")
-    seed = result.get("config", {}).get("training", {}).get("seed")
-    if not run_id:
-        suffix = f"{variant_dir}_ner" if variant_dir else "ner"
-        run_id = make_run_id(seed, suffix=suffix)
-    base_dir = Path("results") / ("curriculum" if curriculum else "")
-    out_dir = base_dir / dataset / model
-    if variant_dir:
-        out_dir = out_dir / str(variant_dir)
-    out_dir.mkdir(parents=True, exist_ok=True)
-    out_path = out_dir / f"{run_id}.json"
-    with open(out_path, "w", encoding="utf-8") as f:
-        json.dump(result, f, indent=2)
-    return out_path
-
-
-def build_dataloaders(
-    train_dataset,
-    val_dataset,
-    config: Dict,
-    pad_id: int,
-    label_pad_id: int,
-    device: torch.device,
-    model: torch.nn.Module | None = None,
-    loss_fn: Callable[[torch.Tensor, torch.Tensor, torch.Tensor], torch.Tensor] | None = None,
-):
-    training_cfg = config.get("training", {})
-    batch_size = auto_adjust_batch_size(training_cfg)
-    if model is not None and loss_fn is not None:
-        batch_size = _tune_batch_size_ner(
-            model=model,
-            dataset=train_dataset,
-            training_cfg=training_cfg,
-            device=device,
-            loss_fn=loss_fn,
-            pad_id=pad_id,
-            label_pad_id=label_pad_id,
-        )
-    num_workers = training_cfg.get("num_workers", 0)
-
-    collate = lambda batch: ner_collate(batch, pad_id, label_pad_id)
-    train_loader = DataLoader(
-        train_dataset,
-        batch_size=batch_size,
-        shuffle=True,
-        num_workers=num_workers,
-        pin_memory=device.type == "cuda",
-        collate_fn=collate,
-    )
-    val_loader = DataLoader(
-        val_dataset,
-        batch_size=batch_size,
-        shuffle=False,
-        num_workers=num_workers,
-        pin_memory=device.type == "cuda",
-        collate_fn=collate,
-    )
-    return train_loader, val_loader
+from maestro.rl import MaestroPolicy, MaestroPolicyConfig, StudentEnv, StudentEnvConfig
+from maestro.rl.specs import EpisodeSpec, Trajectory, Transition
 
 
 def parse_args() -> argparse.Namespace:
-    parser = argparse.ArgumentParser(description="Train BiLSTM tagger on ATIS-mini")
-    parser.add_argument("--config", type=str, required=True, help="Path to YAML config file")
+    parser = argparse.ArgumentParser(description="MAESTRO meta-training (real student PPO + CMDP)")
+    parser.add_argument("--gpu-ids", type=str, default="", help='Space-separated list, e.g. "0 1 2"; empty for CPU')
+    parser.add_argument("--class-configs", nargs="*", default=[], help="Classification YAML configs")
+    parser.add_argument("--det-configs", nargs="*", default=[], help="Detection YAML configs")
+    parser.add_argument("--ner-configs", nargs="*", default=[], help="NER YAML configs")
+    parser.add_argument("--num-episodes", type=int, default=2000, help="Total episodes to collect")
+    parser.add_argument("--horizon", type=int, default=5, help="Decisions per episode")
     parser.add_argument(
-        "--curriculum",
-        type=str,
-        default=None,
-        help="Curriculum scheduler name (uniform, easy_to_hard, hard_to_easy, linucb, thompson, pbt, bohb)",
+        "--budget-multiplier",
+        type=float,
+        default=1.0,
+        help="Scale B0: multiplier * num_epochs * |train| for each config",
     )
+    parser.add_argument("--ppo-epochs", type=int, default=8, help="Number of PPO epochs per update")
+    parser.add_argument("--ppo-batch-size", type=int, default=2048, help="Transitions per PPO minibatch")
+    parser.add_argument("--replay-capacity", type=int, default=200000, help="Replay buffer capacity")
+    parser.add_argument("--gamma", type=float, default=0.99, help="Discount factor")
+    parser.add_argument("--gae-lambda", type=float, default=0.95, help="GAE lambda")
+    parser.add_argument("--lr", type=float, default=3e-4, help="Optimizer learning rate")
+    parser.add_argument("--entropy-coef", type=float, default=0.02, help="Entropy regularization weight")
+    parser.add_argument("--value-coef", type=float, default=0.5, help="Value loss weight")
+    parser.add_argument("--max-grad-norm", type=float, default=0.5, help="Gradient clipping norm")
+    parser.add_argument("--ppo-clip", type=float, default=0.2, help="PPO clipping epsilon")
+    parser.add_argument("--lambda-lr", type=float, default=1e-4, help="Dual ascent step size for CMDP")
+    parser.add_argument("--log-dir", type=str, default="results/maestro_meta_training", help="Logging directory")
+    parser.add_argument("--run-name", type=str, default=None, help="Optional run name for manifest subdir")
+    parser.add_argument("--eval-interval", type=int, default=50, help="Episodes between eval summaries")
+    parser.add_argument("--seed", type=int, default=13, help="Random seed")
     parser.add_argument(
-        "--curriculum-config",
-        type=str,
-        default=None,
-        help="JSON string or path to curriculum scheduler kwargs",
+        "--budget-jitter-frac",
+        type=float,
+        default=0.1,
+        help="Uniform fractional jitter on B0 per episode (keeps mean comparable to baselines)",
     )
     return parser.parse_args()
 
 
-def resolve_ner_variants(config: Dict) -> List[str]:
-    """Return which variants to train; defaults to clean + noisy. Env override via MAESTRO_VARIANT_OVERRIDE."""
-    env_override = os.environ.get("MAESTRO_VARIANT_OVERRIDE")
-    if env_override:
-        variants = [v.strip() for v in env_override.split(",") if v.strip()]
-        if variants:
-            return variants
-    variants = config.get("experiment", {}).get("variants")
-    if variants:
-        return list(variants)
-    return ["clean", "noisy"]
+def build_episode_pool(args: argparse.Namespace) -> List[EpisodeSpec]:
+    specs: List[EpisodeSpec] = []
+    for cfg in args.class_configs:
+        specs.append(EpisodeSpec("classification", cfg))
+    for cfg in args.det_configs:
+        specs.append(EpisodeSpec("detection", cfg))
+    for cfg in args.ner_configs:
+        specs.append(EpisodeSpec("ner", cfg))
+    return specs
 
 
-def train_variant(
-    config: Dict, variant: str, curriculum: Optional[str] = None, curriculum_kwargs: Optional[Dict] = None
-) -> Dict:
-    device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
-    training_cfg = config.get("training", {})
-    set_seed(training_cfg.get("seed"))
-    ner_conf_threshold = float(training_cfg.get("ner_confidence_threshold", 0.0))
-    o_tag_weight_multiplier = float(training_cfg.get("o_tag_weight_multiplier", 0.3))
-    label_smoothing = float(training_cfg.get("label_smoothing", 0.0))
-    label_smoothing = max(0.0, min(label_smoothing, 0.99))
-    use_focal_loss = bool(training_cfg.get("use_focal_loss", False))
-    focal_gamma = float(training_cfg.get("focal_gamma", 2.0))
-    min_entity_len = max(1, int(training_cfg.get("min_entity_length", 1)))
-    max_entity_len_val = training_cfg.get("max_entity_length")
-    max_entity_len = int(max_entity_len_val) if max_entity_len_val is not None else None
-    dataset_name = config.get("dataset", {}).get("name", "atis_mini")
-    model_name = config.get("model", {}).get("name", "bilstm_tagger")
-    variant_dir = variant if not curriculum else f"{variant}_{curriculum}"
-    suffix = f"{variant_dir}_ner" if variant_dir else "ner"
-    run_id = make_run_id(training_cfg.get("seed"), suffix=suffix)
-    results_root = Path("results") / ("curriculum" if curriculum else "")
-    run_dir = results_root / dataset_name / model_name / variant_dir
-    run_dir.mkdir(parents=True, exist_ok=True)
+def enqueue_episodes(queue: mp.Queue, specs: List[EpisodeSpec], num_episodes: int, num_workers: int, seed: int) -> None:
+    rng = random.Random(seed)
+    for _ in range(num_episodes):
+        queue.put(rng.choice(specs))
+    for _ in range(num_workers):
+        queue.put(None)
 
-    label_pad_id = config.get("dataset", {}).get("label_pad_id", -100)
 
-    train_dataset, val_dataset = get_dataset(config, variant=variant)
-    dataset_cfg = config.setdefault("dataset", {})
-    dataset_cfg["vocab_size"] = getattr(train_dataset, "vocab_size", dataset_cfg.get("vocab_size"))
-    dataset_cfg["num_tags"] = getattr(train_dataset, "num_tags", dataset_cfg.get("num_tags"))
-    dataset_cfg["padding_idx"] = getattr(train_dataset, "pad_id", dataset_cfg.get("padding_idx", 0))
-    pad_id = dataset_cfg["padding_idx"]
+def run_episode(env: StudentEnv, policy: MaestroPolicy, spec: EpisodeSpec, policy_version: int) -> Trajectory:
+    g_model, g_progress, z_list = env.reset()
+    transitions: List[Transition] = []
+    ep_reward = 0.0
+    ep_cost = 0.0
+    done = False
 
-    o_tag_id = None
-    label_to_id = getattr(train_dataset, "label_to_id", None)
-    if isinstance(label_to_id, dict):
-        o_tag_id = label_to_id.get("O")
+    while not done:
+        if not transitions:
+            print(f"[debug] episode {spec.task_type} N={len(z_list)}", flush=True)
+        with torch.no_grad():
+            action = policy.act(g_model, g_progress, z_list)
+        g_model_next, g_progress_next, z_next, reward, cost, done, info = env.step(action.w, action.eta, action.u)
+        with torch.no_grad():
+            next_val = 0.0 if done else float(policy.value(g_model_next, g_progress_next, z_next).item())
 
-    model = get_model(config).to(device)
-    use_crf = getattr(model, "use_crf", False) and getattr(model, "crf", None) is not None
-
-    num_tags = dataset_cfg["num_tags"]
-    class_weights = compute_ner_class_weights(
-        train_dataset,
-        num_tags,
-        o_tag_id,
-        o_tag_weight_multiplier=o_tag_weight_multiplier,
-    ).to(device)
-
-    lr = training_cfg.get("learning_rate", 1e-3)
-    weight_decay = training_cfg.get("weight_decay", 0.0)
-    optimizer_name = training_cfg.get("optimizer", "adam").lower()
-    if optimizer_name == "sgd":
-        optimizer = optim.SGD(model.parameters(), lr=lr, momentum=0.9, weight_decay=weight_decay)
-    elif optimizer_name == "adam":
-        optimizer = optim.Adam(model.parameters(), lr=lr, weight_decay=weight_decay)
-    else:
-        raise ValueError(f"Unsupported optimizer: {optimizer_name}")
-
-    def loss_fn(emissions: torch.Tensor, labels: torch.Tensor, lengths: torch.Tensor) -> torch.Tensor:
-        mask = labels != label_pad_id
-        if use_crf:
-            labels_for_crf = labels.masked_fill(~mask, 0)
-            log_likelihood = model.crf(emissions, labels_for_crf, mask=mask, reduction="token_mean")
-            crf_loss = -log_likelihood
-            if label_smoothing > 0:
-                smoothing_loss = crf_label_smoothing_loss(emissions, labels_for_crf, mask, label_smoothing)
-                return (1 - label_smoothing) * crf_loss + label_smoothing * smoothing_loss
-            return crf_loss
-        if use_focal_loss:
-            return token_focal_loss(
-                emissions,
-                labels,
-                gamma=focal_gamma,
-                weight=class_weights,
-                ignore_index=label_pad_id,
+        transitions.append(
+            Transition(
+                g_model=g_model.detach().cpu(),
+                g_progress=g_progress.detach().cpu(),
+                z_list=[z.detach().cpu() for z in z_list],
+                action_w=action.w.detach().cpu(),
+                action_eta=action.eta.detach().cpu(),
+                action_u=action.u.detach().cpu(),
+                log_prob=float(action.log_prob.item()),
+                value=float(action.value.item()),
+                value_next=next_val,
+                reward=float(reward),
+                cost=float(cost),
+                done=bool(done),
+                info=info,
             )
-        B, T, C = emissions.shape
-        return F.cross_entropy(
-            emissions.view(B * T, C),
-            labels.view(B * T),
-            weight=class_weights,
-            ignore_index=label_pad_id,
         )
+        ep_reward += float(reward)
+        ep_cost += float(cost)
+        g_model, g_progress, z_list = g_model_next, g_progress_next, z_next
 
-    train_loader, val_loader = build_dataloaders(
-        train_dataset,
-        val_dataset,
-        config=config,
-        pad_id=pad_id,
-        label_pad_id=label_pad_id,
-        device=device,
-        model=model,
-        loss_fn=loss_fn,
+    return Trajectory(
+        spec=spec,
+        transitions=transitions,
+        episode_reward=ep_reward,
+        episode_cost=ep_cost,
+        budget0=float(getattr(env, "budget0", ep_cost)),
+        policy_version=policy_version,
     )
 
-    num_epochs = training_cfg.get("num_epochs", 5)
-    history = []
-    best_span_f1 = 0.0
-    scheduler = None
-    curriculum_history: List[Dict] = []
-    difficulty_names = ["easy", "medium", "hard"]
-    if curriculum and variant != "clean":
-        if getattr(train_dataset, "difficulties", None):
-            seen: List[str] = []
-            for diff in getattr(train_dataset, "difficulties"):
-                name = diff if isinstance(diff, str) else getattr(diff, "value", str(diff))
-                if name not in seen:
-                    seen.append(name)
-            if seen:
-                difficulty_names = seen
-        difficulty_scores_default = {"easy": 0.1, "medium": 0.5, "hard": 0.9}
-        difficulty_scores = {
-            name: difficulty_scores_default.get(name, float(idx + 1)) for idx, name in enumerate(difficulty_names)
-        }
-        scheduler = get_scheduler(
-            name=curriculum,
-            dataset_names=difficulty_names,
-            difficulty_scores=difficulty_scores,
-            total_segments=num_epochs,
-            base_lr=training_cfg.get("learning_rate", 1e-3),
-            **(curriculum_kwargs or {}),
-        )
-        print(f"Using curriculum: {curriculum}")
 
-    prev_segment_metrics: Optional[SegmentMetrics] = None
-    last_difficulty_metrics = None
-
-    for epoch in range(1, num_epochs + 1):
-        print(f"\n=== Epoch {epoch}/{num_epochs} (variant={variant}) ===")
-        if scheduler is not None:
-            weights, new_lr, usage = scheduler.step(prev_segment_metrics)
-            weights_dict = {name: float(w) for name, w in zip(difficulty_names, weights)}
-            for param_group in optimizer.param_groups:
-                param_group["lr"] = new_lr
-            curriculum_history.append(
-                {"epoch": epoch, "weights": weights_dict, "lr": new_lr, "usage": usage}
-            )
-            train_loader_epoch = create_curriculum_dataloader(
-                dataset=train_dataset,
-                batch_size=training_cfg.get("batch_size", 32),
-                weights=weights_dict,
-                shuffle=True,
-                num_workers=training_cfg.get("num_workers", 0),
-                pin_memory=device.type == "cuda",
-                seed=training_cfg.get("seed"),
-                collate_fn=lambda batch: ner_collate(batch, pad_id, label_pad_id),
-            )
+def worker_loop(
+    worker_id: int,
+    gpu_ids: List[int],
+    episode_queue: mp.Queue,
+    result_queue: mp.Queue,
+    param_store: dict,
+    args: argparse.Namespace,
+    policy_config: MaestroPolicyConfig,
+) -> None:
+    torch.manual_seed(args.seed + worker_id)
+    device = torch.device("cpu")
+    logical_id = None
+    requested_id = None
+    if gpu_ids and torch.cuda.is_available():
+        logical_id = worker_id % len(gpu_ids)
+        requested_id = gpu_ids[logical_id]
+        if torch.cuda.device_count() == 0:
+            device = torch.device("cpu")
         else:
-            train_loader_epoch = train_loader
-
-        train_stats = run_epoch(
-            model,
-            train_loader_epoch,
-            optimizer,
+            logical_id = logical_id % torch.cuda.device_count()
+            device = torch.device(f"cuda:{logical_id}")
+    log_gpu = f"cuda:{logical_id}" if logical_id is not None else "cpu"
+    if requested_id is not None:
+        log_gpu = f"{log_gpu} (requested {requested_id})"
+    print(f"[worker {worker_id}] using device {log_gpu}", flush=True)
+    policy = MaestroPolicy(policy_config).to(device)
+    local_version = -1
+    while True:
+        spec = episode_queue.get()
+        if spec is None:
+            break
+        version = param_store.get("version", 0)
+        state_dict = param_store.get("state_dict")
+        if state_dict is not None and version != local_version:
+            policy.load_state_dict(state_dict)
+            local_version = version
+        env_cfg = StudentEnvConfig(
+            task_type=spec.task_type,
+            config_path=spec.config_path,
+            budget_multiplier=args.budget_multiplier,
+            horizon=args.horizon,
+            budget_jitter_frac=args.budget_jitter_frac,
             device=device,
-            loss_fn=loss_fn,
-            label_pad_id=label_pad_id,
-            id_to_label=train_dataset.label_to_id_inv,
-            o_tag_id=o_tag_id,
-            confidence_threshold=ner_conf_threshold,
-            min_span_len=min_entity_len,
-            max_span_len=max_entity_len,
+            seed=args.seed + worker_id,
         )
-        val_stats = run_epoch(
-            model,
-            val_loader,
-            optimizer=None,
-            device=device,
-            loss_fn=loss_fn,
-            label_pad_id=label_pad_id,
-            id_to_label=train_dataset.label_to_id_inv,
-            o_tag_id=o_tag_id,
-            confidence_threshold=ner_conf_threshold,
-            min_span_len=min_entity_len,
-            max_span_len=max_entity_len,
-        )
-        best_span_f1 = max(best_span_f1, val_stats["span_f1"])
+        env = StudentEnv(env_cfg)
+        traj = run_episode(env, policy, spec, local_version if local_version >= 0 else 0)
+        result_queue.put(traj)
 
-        if scheduler is not None and getattr(train_dataset, "difficulties", None):
-            difficulty_metrics_epoch = evaluate_ner_by_difficulty(
-                model=model,
-                dataset=train_dataset,
-                device=device,
-                pad_id=pad_id,
-                label_pad_id=label_pad_id,
-                batch_size=training_cfg.get("batch_size", 32),
-                num_workers=training_cfg.get("num_workers", 0),
-                id_to_label=train_dataset.label_to_id_inv,
-                o_tag_id=o_tag_id,
-                confidence_threshold=ner_conf_threshold,
-                min_span_len=min_entity_len,
-                max_span_len=max_entity_len,
+
+def compute_gae(
+    trajectories: List[Trajectory],
+    gamma: float,
+    gae_lambda: float,
+    lambda_cmdp: float,
+) -> List[Transition]:
+    all_transitions: List[Transition] = []
+    for traj in trajectories:
+        gae = 0.0
+        for idx in reversed(range(len(traj.transitions))):
+            t = traj.transitions[idx]
+            mask = 0.0 if t.done else 1.0
+            bootstrap = float(t.value_next if t.value_next is not None else 0.0)
+            reward = t.reward - lambda_cmdp * t.cost
+            delta = reward + gamma * bootstrap * mask - t.value
+            gae = delta + gamma * gae_lambda * mask * gae
+            t.advantage = gae
+            t.return_ = gae + t.value
+        all_transitions.extend(traj.transitions)
+    return all_transitions
+
+
+def barrier_penalty(transitions: Sequence[Transition], eta_min: float, eta_max: float, coef: float = 1e-3) -> torch.Tensor:
+    if not transitions:
+        return torch.zeros((), dtype=torch.float32)
+    penalty = 0.0
+    for t in transitions:
+        eta = float(t.action_eta.item())
+        u = float(t.action_u.item())
+        penalty += -math.log(max(1e-6, eta - eta_min))
+        penalty += -math.log(max(1e-6, eta_max - eta))
+        penalty += -math.log(max(1e-6, u))
+        penalty += -math.log(max(1e-6, 1.0 - u))
+    penalty /= float(len(transitions))
+    return torch.tensor(coef * penalty, dtype=torch.float32)
+
+
+def ppo_update(
+    policy: MaestroPolicy,
+    optimizer: torch.optim.Optimizer,
+    transitions: List[Transition],
+    args: argparse.Namespace,
+) -> None:
+    if not transitions:
+        return
+    device = next(policy.parameters()).device
+    random.shuffle(transitions)
+    advantages = torch.tensor([t.advantage for t in transitions], device=device, dtype=torch.float32)
+    advantages = (advantages - advantages.mean()) / (advantages.std() + 1e-8)
+    returns = torch.tensor([t.return_ for t in transitions], device=device, dtype=torch.float32)
+    old_log_probs = torch.tensor([t.log_prob for t in transitions], device=device, dtype=torch.float32)
+
+    for _ in range(args.ppo_epochs):
+        for start in range(0, len(transitions), args.ppo_batch_size):
+            mini_batch = transitions[start : start + args.ppo_batch_size]
+            if not mini_batch:
+                continue
+            mb_idx = list(range(start, min(start + args.ppo_batch_size, len(transitions))))
+            mb_adv = advantages[mb_idx]
+            mb_returns = returns[mb_idx]
+            mb_old_log_probs = old_log_probs[mb_idx]
+
+            new_log_probs: List[torch.Tensor] = []
+            values: List[torch.Tensor] = []
+            mix_ents: List[torch.Tensor] = []
+            usage_ents: List[torch.Tensor] = []
+
+            for t in mini_batch:
+                logp, val, mix_ent, usage_ent = policy.evaluate_actions(
+                    t.g_model.to(device),
+                    t.g_progress.to(device),
+                    [z.to(device) for z in t.z_list],
+                    t.action_w.to(device),
+                    t.action_eta.to(device),
+                    t.action_u.to(device),
+                )
+                new_log_probs.append(logp)
+                values.append(val)
+                mix_ents.append(mix_ent)
+                usage_ents.append(usage_ent)
+
+            log_probs_new = torch.stack(new_log_probs)
+            values_new = torch.stack(values)
+            ratios = (log_probs_new - mb_old_log_probs).exp()
+            surr1 = ratios * mb_adv
+            surr2 = torch.clamp(ratios, 1.0 - args.ppo_clip, 1.0 + args.ppo_clip) * mb_adv
+            actor_loss = -torch.min(surr1, surr2).mean()
+            value_loss = F.mse_loss(values_new, mb_returns)
+            entropy_term = (
+                policy.config.mix_entropy_coef * torch.stack(mix_ents).mean()
+                + policy.config.usage_entropy_coef * torch.stack(usage_ents).mean()
             )
-            last_difficulty_metrics = difficulty_metrics_epoch
-            per_scores = difficulty_metrics_epoch.get("per_difficulty_span_f1") if difficulty_metrics_epoch else {}
-            prev_segment_metrics = SegmentMetrics(
-                per_dataset_score=per_scores or {},
-                macro_score=val_stats["span_f1"],
-                segment_idx=epoch - 1,
+            barrier = barrier_penalty(
+                mini_batch,
+                eta_min=policy.config.eta_min,
+                eta_max=policy.config.eta_max,
+                coef=policy.config.barrier_coef,
             )
+            loss = actor_loss + args.value_coef * value_loss - args.entropy_coef * entropy_term + barrier.to(device)
 
-        history.append(
-            {
-                "epoch": epoch,
-                "train_loss": train_stats["loss"],
-                "val_loss": val_stats["loss"],
-                "val_token_acc": val_stats["token_acc"],
-                "val_macro_f1": val_stats.get("macro_f1"),
-                "val_micro_f1": val_stats.get("micro_f1"),
-                "val_span_precision": val_stats["span_precision"],
-                "val_span_recall": val_stats["span_recall"],
-                "val_span_f1": val_stats["span_f1"],
-            }
-        )
-        print(
-            f"train_loss={train_stats['loss']:.4f} "
-            f"val_loss={val_stats['loss']:.4f} "
-            f"val_token_acc={val_stats['token_acc']:.4f} "
-            f"val_span_f1={val_stats['span_f1']:.4f} "
-            f"val_span_p={val_stats['span_precision']:.4f} "
-            f"val_span_r={val_stats['span_recall']:.4f}"
-        )
+            optimizer.zero_grad()
+            loss.backward()
+            torch.nn.utils.clip_grad_norm_(policy.parameters(), args.max_grad_norm)
+            optimizer.step()
 
-    id_to_token = {v: k for k, v in train_dataset.token_to_id.items()}
-    id_to_label = train_dataset.label_to_id_inv
-    example_paths = save_ner_examples(
-        model=model,
-        loader=val_loader,
-        device=device,
-        id_to_token=id_to_token,
-        id_to_label=id_to_label,
-        run_dir=run_dir,
-        run_id=run_id,
-        num_examples=training_cfg.get("num_eval_examples", 20),
-        sample_randomly=True,
-        seed=training_cfg.get("seed"),
-        o_tag_id=o_tag_id,
-        confidence_threshold=ner_conf_threshold,
-    )
-    history_plot_path = save_history_plots(history, run_dir, run_id)
-    if history_plot_path is not None:
-        example_paths.append(history_plot_path)
-    confusion_path = save_span_confusion(
-        model=model,
-        loader=val_loader,
-        device=device,
-        id_to_label=id_to_label,
-        label_pad_id=label_pad_id,
-        run_dir=run_dir,
-        run_id=run_id,
-        o_tag_id=o_tag_id,
-        confidence_threshold=ner_conf_threshold,
-        min_span_len=min_entity_len,
-        max_span_len=max_entity_len,
-    )
-    example_paths.append(confusion_path)
 
-    difficulty_metrics = last_difficulty_metrics
-    if difficulty_metrics is None and getattr(train_dataset, "difficulties", None):
-        difficulty_metrics = evaluate_ner_by_difficulty(
-            model=model,
-            dataset=train_dataset,
-            device=device,
-            pad_id=pad_id,
-            label_pad_id=label_pad_id,
-            batch_size=training_cfg.get("batch_size", 32),
-            num_workers=training_cfg.get("num_workers", 0),
-            id_to_label=id_to_label,
-            o_tag_id=o_tag_id,
-            confidence_threshold=ner_conf_threshold,
-            min_span_len=min_entity_len,
-            max_span_len=max_entity_len,
-        )
+def update_lambda(lambda_cmdp: float, trajectories: List[Trajectory], eta_lambda: float) -> float:
+    if not trajectories:
+        return lambda_cmdp
+    for traj in trajectories:
+        budget = traj.budget0 if traj.budget0 is not None else traj.episode_cost
+        violation = traj.episode_cost - budget
+        lambda_cmdp = max(0.0, lambda_cmdp + eta_lambda * violation)
+    return lambda_cmdp
 
-    result = {
-        "dataset": dataset_name,
-        "model": model_name,
-        "variant": variant,
-        "curriculum": curriculum,
-        "final_val_loss": history[-1]["val_loss"] if history else None,
-        "final_val_token_acc": history[-1]["val_token_acc"] if history else None,
-        "final_val_macro_f1": history[-1].get("val_macro_f1") if history else None,
-        "final_val_micro_f1": history[-1].get("val_micro_f1") if history else None,
-        "final_span_precision": history[-1]["val_span_precision"] if history else None,
-        "final_span_recall": history[-1]["val_span_recall"] if history else None,
-        "final_span_f1": history[-1]["val_span_f1"] if history else None,
-        "history": history,
-        "curriculum_history": curriculum_history if scheduler else None,
-        "config": config,
-        "epochs": num_epochs,
-        "metric_name": "span_f1",
-        "final_metric": history[-1]["val_span_f1"] if history else None,
-        "best_metric": best_span_f1,
-        "run_id": run_id,
-        "example_paths": example_paths,
-        "difficulty_accuracies": difficulty_metrics["per_difficulty_span_f1"] if difficulty_metrics else None,
-        "difficulty_token_acc": difficulty_metrics["per_difficulty_token_acc"] if difficulty_metrics else None,
-        "difficulty_macro_accuracy": difficulty_metrics["macro_accuracy"] if difficulty_metrics else None,
-        "difficulty_macro_span_f1": difficulty_metrics["macro_span_f1"] if difficulty_metrics else None,
+
+def save_checkpoint(policy: MaestroPolicy, lambda_cmdp: float, log_dir: Path, step: int) -> None:
+    ckpt = {
+        "policy_state": {k: v.cpu() for k, v in policy.state_dict().items()},
+        "lambda_cmdp": lambda_cmdp,
+        "step": step,
     }
-    out_path = save_results(result)
-    print(f"[{variant}] Saved NER results to {out_path}")
-    return result
+    log_dir.mkdir(parents=True, exist_ok=True)
+    path = log_dir / f"maestro_policy_step{step}.pt"
+    torch.save(ckpt, path)
 
 
-def main():
+def main() -> None:
     args = parse_args()
-    config = load_config(args.config)
-    curriculum_kwargs = load_curriculum_kwargs(args.curriculum_config)
-    variants = resolve_ner_variants(config)
-    for variant in variants:
-        if args.curriculum and variant == "clean":
-            print(f"\n=== Skipping clean variant (curriculum set): {variant} ===")
-            continue
-        use_curriculum = args.curriculum is not None and variant != "clean"
-        if use_curriculum:
-            print(f"\n=== Training variant: {variant} with curriculum: {args.curriculum} ===")
-            train_variant(config, variant, curriculum=args.curriculum, curriculum_kwargs=curriculum_kwargs)
+    run_stamp = args.run_name or time.strftime("%Y%m%d_%H%M%S")
+    base_log_dir = Path(args.log_dir)
+    log_dir = base_log_dir / run_stamp
+    mp.set_start_method("spawn", force=True)
+    log_dir.mkdir(parents=True, exist_ok=True)
+    config_snapshot_dir = log_dir / "config_snapshots"
+    config_snapshot_dir.mkdir(parents=True, exist_ok=True)
+    print(f"[main] logging to {log_dir}")
+
+    gpu_ids = [int(x) for x in args.gpu_ids.split()] if args.gpu_ids.strip() else []
+    if gpu_ids and torch.cuda.is_available():
+        if torch.cuda.device_count() < len(gpu_ids):
+            raise ValueError(
+                f"Requested {len(gpu_ids)} GPUs but only {torch.cuda.device_count()} visible after CUDA_VISIBLE_DEVICES."
+            )
+    if not gpu_ids or not torch.cuda.is_available():
+        print("[main] No valid GPUs requested/available, falling back to CPU.", flush=True)
+    num_workers = len(gpu_ids) if gpu_ids else 1
+    specs = build_episode_pool(args)
+    if not specs:
+        raise ValueError("No configs found for MAESTRO meta-training.")
+    print(f"[main] launching {num_workers} worker(s); requested GPUs: {gpu_ids if gpu_ids else 'cpu-only'}")
+    # Snapshot configs for reproducibility
+    for cfg_path in set([s.config_path for s in specs]):
+        try:
+            shutil.copy(cfg_path, config_snapshot_dir / Path(cfg_path).name)
+        except Exception:
+            pass
+    manifest_path = log_dir / "run_manifest.json"
+    manifest: Dict[str, object] = {
+        "args": vars(args),
+        "resolved_log_dir": str(log_dir),
+        "timestamp": run_stamp,
+        "gpu_ids": gpu_ids,
+        "specs": [vars(s) for s in specs],
+    }
+    try:
+        import subprocess
+
+        git_rev = (
+            subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=str(Path(__file__).resolve().parent.parent))
+            .decode()
+            .strip()
+        )
+        manifest["git_rev"] = git_rev
+    except Exception:
+        manifest["git_rev"] = None
+    with manifest_path.open("w", encoding="utf-8") as f:
+        json.dump(manifest, f, indent=2)
+
+    manager = mp.Manager()
+    episode_queue: mp.Queue = manager.Queue()
+    result_queue: mp.Queue = manager.Queue()
+    param_store = manager.dict()
+
+    policy_config = MaestroPolicyConfig()
+    policy = MaestroPolicy(policy_config)
+    optimizer = torch.optim.Adam(policy.parameters(), lr=args.lr)
+    lambda_cmdp = 0.0
+
+    param_store["state_dict"] = {k: v.cpu() for k, v in policy.state_dict().items()}
+    param_store["version"] = 0
+
+    enqueue_episodes(episode_queue, specs, args.num_episodes, num_workers=num_workers, seed=args.seed)
+
+    workers: List[mp.Process] = []
+    for wid in range(num_workers):
+        mapped = wid % len(gpu_ids) if gpu_ids else None
+        requested_gpu = gpu_ids[mapped] if gpu_ids else None
+        if requested_gpu is not None:
+            print(f"[main] worker {wid} -> logical cuda:{mapped} (requested {requested_gpu})")
         else:
-            print(f"\n=== Training variant: {variant} ===")
-            train_variant(config, variant)
+            print(f"[main] worker {wid} -> cpu")
+        p = mp.Process(
+            target=worker_loop,
+            args=(wid, gpu_ids, episode_queue, result_queue, param_store, args, policy_config),
+        )
+        p.daemon = True
+        p.start()
+        workers.append(p)
+
+    episodes_used = 0
+    total_steps = 0
+    last_update = time.time()
+    window_rewards: List[float] = []
+    window_costs: List[float] = []
+    last_info = {}
+    update_count = 0
+    transition_log = log_dir / "transitions.jsonl"
+    eval_log = log_dir / "eval_metrics.jsonl"
+    rollout: List[Transition] = []
+    target_version = param_store.get("version", 0)
+    max_budget_violation = 0.0
+
+    recent_infos: List[Dict] = []
+    while episodes_used < args.num_episodes:
+        traj: Trajectory = result_queue.get()
+        if traj.policy_version is not None and traj.policy_version != target_version:
+            print(
+                f"[warn] trajectory from policy v{traj.policy_version} (current v{target_version}); will include but may be slightly off-policy.",
+                flush=True,
+            )
+            # Skip stale data but count the episode to avoid hanging if workers have progressed.
+            episodes_used += 1
+            continue
+        episodes_used += 1
+        total_steps += len(traj.transitions)
+        window_rewards.append(traj.episode_reward)
+        window_costs.append(traj.episode_cost)
+        lambda_cmdp = update_lambda(lambda_cmdp, [traj], args.lambda_lr)
+        budget0 = traj.budget0 or traj.episode_cost
+        violation = traj.episode_cost - budget0
+        if violation > 0:
+            max_budget_violation = max(max_budget_violation, violation)
+            print(
+                f"[budget] episode exceeded budget by {violation:.1f} examples (B0={budget0}, cost={traj.episode_cost})",
+                flush=True,
+            )
+        if traj.transitions:
+            last_info = traj.transitions[-1].info or {}
+            recent_infos.append({"task_type": traj.spec.task_type, **last_info, "budget_violation": violation})
+        # Log transitions for diagnostics / Markov probes
+        with transition_log.open("a", encoding="utf-8") as f:
+            for idx, t in enumerate(traj.transitions):
+                rec = {
+                    "episode": episodes_used,
+                    "task_type": traj.spec.task_type,
+                    "config_path": traj.spec.config_path,
+                    "step": idx,
+                    "reward": t.reward,
+                    "cost": t.cost,
+                    "done": t.done,
+                    "action_w": t.action_w.tolist(),
+                    "action_eta": t.action_eta.item(),
+                    "action_u": t.action_u.item(),
+                    "info": t.info,
+                    "g_model": t.g_model.tolist(),
+                    "g_progress": t.g_progress.tolist(),
+                    "z_mean": torch.stack(t.z_list).mean(dim=0).tolist() if t.z_list else [],
+                }
+                json.dump(rec, f)
+                f.write("\n")
+
+        compute_gae([traj], args.gamma, args.gae_lambda, lambda_cmdp)
+        rollout.extend(traj.transitions)
+
+        should_update = len(rollout) >= args.ppo_batch_size or (
+            episodes_used == args.num_episodes and len(rollout) > 0
+        )
+        if should_update:
+            diag_batch = rollout[: min(256, len(rollout))]
+            ppo_update(policy, optimizer, rollout, args)
+            target_version += 1
+            param_store["state_dict"] = {k: v.cpu() for k, v in policy.state_dict().items()}
+            param_store["version"] = target_version
+            save_checkpoint(policy, lambda_cmdp, log_dir, total_steps)
+            avg_reward = sum(window_rewards) / max(1, len(window_rewards))
+            avg_cost = sum(window_costs) / max(1, len(window_costs))
+            update_count += 1
+            info_str = ""
+            if last_info:
+                macro = last_info.get("macro_acc")
+                remaining = last_info.get("remaining_budget")
+                if macro is not None:
+                    info_str += f" macro={macro:.3f}"
+                if remaining is not None:
+                    info_str += f" remaining={remaining}"
+                info_str += f" budget_violation={violation:.1f}"
+            print(
+                f"[update] episodes={episodes_used}/{args.num_episodes} "
+                f"steps={total_steps} "
+                f"avg_reward={avg_reward:.4f} avg_cost={avg_cost:.1f} "
+                f"lambda_cmdp={lambda_cmdp:.4f} "
+                f"dt={time.time() - last_update:.1f}s"
+                f"{info_str}"
+            )
+            if update_count % 100 == 0 and diag_batch:
+                device = next(policy.parameters()).device
+                w_ents: List[float] = []
+                u_means: List[float] = []
+                with torch.no_grad():
+                    for t in diag_batch:
+                        logp, _, mix_ent, _ = policy.evaluate_actions(
+                            t.g_model.to(device),
+                            t.g_progress.to(device),
+                            [z.to(device) for z in t.z_list],
+                            t.action_w.to(device),
+                            t.action_eta.to(device),
+                            t.action_u.to(device),
+                        )
+                        _ = logp  # unused; evaluate_actions returns logp for completeness
+                        w_ents.append(float(mix_ent.item()))
+                        u_means.append(float(t.action_u.mean().item()))
+                if w_ents and u_means:
+                    mean_w_ent = sum(w_ents) / len(w_ents)
+                    mean_u = sum(u_means) / len(u_means)
+                    print(f"[diag] update={update_count} mix_entropy={mean_w_ent:.4f} mean_u={mean_u:.4f}")
+            last_update = time.time()
+            window_rewards.clear()
+            window_costs.clear()
+            rollout.clear()
+
+        if episodes_used % max(1, args.eval_interval) == 0 and recent_infos:
+            # lightweight eval summary from collected infos
+            by_task: Dict[str, List[float]] = {}
+            budgets: List[float] = []
+            spent: List[float] = []
+            for rec in recent_infos:
+                tt = rec.get("task_type", "unknown")
+                macro = rec.get("macro_acc")
+                if macro is not None:
+                    by_task.setdefault(tt, []).append(float(macro))
+                if rec.get("remaining_budget") is not None and rec.get("budget0") is not None:
+                    budgets.append(float(rec.get("budget0")))
+                    spent.append(float(rec.get("budget0") - rec.get("remaining_budget")))
+            summary = {
+                "episode": episodes_used,
+                "lambda_cmdp": lambda_cmdp,
+                "avg_macro_by_task": {k: sum(v) / max(1, len(v)) for k, v in by_task.items()},
+                "avg_budget_used_frac": (sum(spent) / sum(budgets)) if budgets and sum(budgets) > 0 else None,
+                "timestamp": time.time(),
+            }
+            with eval_log.open("a", encoding="utf-8") as f:
+                json.dump(summary, f)
+                f.write("\n")
+            recent_infos.clear()
+
+    for p in workers:
+        p.join(timeout=5)
+
+    final_ckpt = log_dir / "maestro_policy_final.pt"
+    torch.save({k: v.cpu() for k, v in policy.state_dict().items()}, final_ckpt)
+    print(
+        f"MAESTRO meta-training complete. Checkpoints saved to: {log_dir}. "
+        f"Max budget violation observed: {max_budget_violation:.1f}"
+    )
 
 
 if __name__ == "__main__":
     main()
+
+===== maestro/rl/__init__.py =====
+"""Reinforcement learning components for MAESTRO meta-training."""
+
+from maestro.rl.maestro_policy import MaestroPolicy, MaestroPolicyConfig, MaestroAction
+from maestro.rl.student_env import StudentEnv, StudentEnvConfig
+from maestro.rl.specs import EpisodeSpec, Transition, Trajectory
+
+__all__ = [
+    "MaestroPolicy",
+    "MaestroPolicyConfig",
+    "MaestroAction",
+    "StudentEnv",
+    "StudentEnvConfig",
+    "EpisodeSpec",
+    "Transition",
+    "Trajectory",
+]
+
+===== maestro/rl/maestro_policy.py =====
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from typing import Iterable, List, Sequence, Tuple
+
+import torch
+import torch.nn as nn
+import torch.nn.functional as F
+from torch.distributions import Normal
+
+
+@dataclass
+class MaestroPolicyConfig:
+    """Hyperparameters controlling the MAESTRO policy network."""
+
+    d_phi: int = 64
+    d_data: int = 64
+    phi_hidden: Sequence[int] = field(default_factory=lambda: (128, 128))
+    rho_hidden: Sequence[int] = field(default_factory=lambda: (128,))
+    mix_hidden: Sequence[int] = field(default_factory=lambda: (128, 128))
+    value_hidden: Sequence[int] = field(default_factory=lambda: (128, 128))
+    lr_hidden: Sequence[int] = field(default_factory=lambda: (128, 128))
+    usage_hidden: Sequence[int] = field(default_factory=lambda: (128, 128))
+    eta_min: float = 1e-5
+    eta_max: float = 1e-1
+    lr_std: float = 0.5
+    usage_std: float = 0.3
+    mix_logit_std: float = 0.3
+    eps: float = 1e-8
+    mix_entropy_coef: float = 1.0
+    usage_entropy_coef: float = 1.0
+    barrier_coef: float = 1e-3
+
+
+@dataclass
+class MaestroAction:
+    """Container for an action produced by the policy."""
+
+    w: torch.Tensor
+    eta: torch.Tensor
+    u: torch.Tensor
+    log_prob: torch.Tensor
+    value: torch.Tensor
+    mix_entropy: torch.Tensor
+    usage_entropy: torch.Tensor
+
+
+def mlp(in_dim: int, hidden: Iterable[int], out_dim: int, activation: nn.Module = nn.ReLU) -> nn.Sequential:
+    layers: List[nn.Module] = []
+    dims = [in_dim, *hidden, out_dim]
+    for i in range(len(dims) - 2):
+        layers.append(nn.Linear(dims[i], dims[i + 1]))
+        layers.append(activation())
+    layers.append(nn.Linear(dims[-2], dims[-1]))
+    return nn.Sequential(*layers)
+
+
+class MaestroPolicy(nn.Module):
+    """
+    Permutation-invariant MAESTRO teacher policy with mixture, LR, and usage heads.
+    """
+
+    def __init__(self, config: MaestroPolicyConfig | None = None) -> None:
+        super().__init__()
+        self.config = config or MaestroPolicyConfig()
+        self.phi = mlp(8, self.config.phi_hidden, self.config.d_phi)
+        self.rho = mlp(self.config.d_phi, self.config.rho_hidden, self.config.d_data)
+        d_state = self.config.d_data + 6 + 11
+        self.mix_head = mlp(self.config.d_phi + d_state, self.config.mix_hidden, 1)
+        self.lr_head = mlp(d_state, self.config.lr_hidden, 1)
+        self.usage_head = mlp(d_state, self.config.usage_hidden, 1)
+        self.value_head = mlp(d_state, self.config.value_hidden, 1)
+
+    def _encode(self, g_model: torch.Tensor, g_progress: torch.Tensor, z_list: List[torch.Tensor]) -> Tuple[
+        torch.Tensor, torch.Tensor, torch.Tensor
+    ]:
+        if len(z_list) == 0:
+            raise ValueError("z_list must contain at least one dataset descriptor.")
+        z_tensor = torch.stack(z_list, dim=0)
+        phi_out = self.phi(z_tensor)
+        h_mean = phi_out.mean(dim=0)
+        g_data = self.rho(h_mean)
+        g_model = g_model.view(1, -1)
+        g_progress = g_progress.view(1, -1)
+        state = torch.cat([g_data.view(1, -1), g_model, g_progress], dim=-1).squeeze(0)
+        return state, phi_out, g_data
+
+    def _squash_01(self, raw: torch.Tensor) -> torch.Tensor:
+        return torch.sigmoid(raw).clamp(self.config.eps, 1 - self.config.eps)
+
+    def _inverse_squash_01(self, val: torch.Tensor) -> torch.Tensor:
+        return torch.logit(val.clamp(self.config.eps, 1 - self.config.eps))
+
+    def _squash_eta(self, raw_eta: torch.Tensor) -> torch.Tensor:
+        return self.config.eta_min + (self.config.eta_max - self.config.eta_min) * self._squash_01(raw_eta)
+
+    def _inverse_squash_eta(self, eta: torch.Tensor) -> torch.Tensor:
+        scaled = (eta - self.config.eta_min) / max(self.config.eps, (self.config.eta_max - self.config.eta_min))
+        return self._inverse_squash_01(scaled)
+
+    def act(self, g_model: torch.Tensor, g_progress: torch.Tensor, z_list: List[torch.Tensor]) -> MaestroAction:
+        state, phi_out, _ = self._encode(g_model, g_progress, z_list)
+        n = phi_out.size(0)
+        mix_logits = self.mix_head(torch.cat([phi_out, state.expand(n, -1)], dim=-1)).squeeze(-1)
+
+        if n == 1:
+            w = torch.ones(1, device=state.device)
+            mix_log_prob = torch.zeros((), device=state.device)
+            mix_entropy = torch.zeros((), device=state.device)
+        else:
+            sigma_t = torch.full_like(mix_logits, self.config.mix_logit_std)
+            eps = torch.randn_like(mix_logits)
+            y = mix_logits + sigma_t * eps
+            w = F.softmax(y, dim=-1)
+            base_log_prob = Normal(mix_logits, sigma_t).log_prob(y).sum()
+            jac = -torch.log(w + self.config.eps).sum()
+            mix_log_prob = base_log_prob + jac
+            # entropy approximation: entropy of base normal minus expected log-det
+            base_ent = 0.5 * (1 + torch.log(2 * torch.pi * sigma_t**2)).sum()
+            mix_entropy = base_ent + jac.detach()
+
+        raw_eta_mu = self.lr_head(state).squeeze(-1)
+        lr_scale = torch.full_like(raw_eta_mu, self.config.lr_std)
+        lr_dist = Normal(raw_eta_mu, lr_scale)
+        raw_eta = lr_dist.rsample()
+        eta = self._squash_eta(raw_eta)
+        eta_scaled = (eta - self.config.eta_min) / (self.config.eta_max - self.config.eta_min)
+        eta_scaled = eta_scaled.clamp(self.config.eps, 1 - self.config.eps)
+        lr_log_prob_raw = lr_dist.log_prob(raw_eta).sum()
+        lr_log_prob = lr_log_prob_raw - torch.log(
+            (self.config.eta_max - self.config.eta_min) * eta_scaled * (1 - eta_scaled) + self.config.eps
+        )
+
+        raw_u_mu = self.usage_head(state).squeeze(-1)
+        usage_scale = torch.full_like(raw_u_mu, self.config.usage_std)
+        usage_dist = Normal(raw_u_mu, usage_scale)
+        raw_u = usage_dist.rsample()
+        u = self._squash_01(raw_u)
+        usage_log_prob = usage_dist.log_prob(raw_u).sum() - torch.log(u * (1 - u) + self.config.eps)
+        usage_entropy = usage_dist.entropy().mean()
+
+        log_prob = mix_log_prob + lr_log_prob + usage_log_prob
+        value = self.value_head(state).squeeze(-1)
+
+        return MaestroAction(
+            w=w.detach(),
+            eta=eta.detach(),
+            u=u.detach(),
+            log_prob=log_prob.detach(),
+            value=value.detach(),
+            mix_entropy=mix_entropy.detach(),
+            usage_entropy=usage_entropy.detach(),
+        )
+
+    def evaluate_actions(
+        self,
+        g_model: torch.Tensor,
+        g_progress: torch.Tensor,
+        z_list: List[torch.Tensor],
+        action_w: torch.Tensor,
+        action_eta: torch.Tensor,
+        action_u: torch.Tensor,
+    ) -> Tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
+        state, phi_out, _ = self._encode(g_model, g_progress, z_list)
+        n = phi_out.size(0)
+        mix_logits = self.mix_head(torch.cat([phi_out, state.expand(n, -1)], dim=-1)).squeeze(-1)
+
+        if n == 1:
+            mix_log_prob = torch.zeros((), device=state.device)
+            mix_entropy = torch.zeros((), device=state.device)
+        else:
+            w = action_w.to(state.device)
+            w = w / (w.sum() + self.config.eps)
+            y = torch.log(w + self.config.eps)
+            sigma_t = torch.full_like(mix_logits, self.config.mix_logit_std)
+            base_dist = Normal(mix_logits, sigma_t)
+            mix_log_prob = base_dist.log_prob(y).sum() - torch.log(w + self.config.eps).sum()
+            base_ent = 0.5 * (1 + torch.log(2 * torch.pi * sigma_t**2)).sum()
+            mix_entropy = base_ent - torch.log(w + self.config.eps).sum().detach()
+
+        raw_eta = self.lr_head(state).squeeze(-1)
+        lr_scale = torch.full_like(raw_eta, self.config.lr_std)
+        lr_dist = Normal(raw_eta, lr_scale)
+        eta_raw = self._inverse_squash_eta(action_eta.to(state.device))
+        lr_log_prob_raw = lr_dist.log_prob(eta_raw).sum()
+        eta_scaled = (action_eta.to(state.device) - self.config.eta_min) / (
+            self.config.eta_max - self.config.eta_min
+        )
+        eta_scaled = eta_scaled.clamp(self.config.eps, 1 - self.config.eps)
+        forward_jac = (self.config.eta_max - self.config.eta_min) * eta_scaled * (1 - eta_scaled)
+        lr_log_prob = lr_log_prob_raw - torch.log(forward_jac + self.config.eps)
+
+        usage_mu = self.usage_head(state).squeeze(-1)
+        usage_scale = torch.full_like(usage_mu, self.config.usage_std)
+        usage_dist = Normal(usage_mu, usage_scale)
+        u = action_u.to(state.device).clamp(min=self.config.eps, max=1 - self.config.eps)
+        raw_u = self._inverse_squash_01(u)
+        usage_log_prob = usage_dist.log_prob(raw_u).sum() - torch.log(u * (1 - u) + self.config.eps)
+        usage_entropy = usage_dist.entropy().mean()
+
+        total_log_prob = mix_log_prob + lr_log_prob + usage_log_prob
+        value = self.value_head(state).squeeze(-1)
+        return total_log_prob, value, mix_entropy, usage_entropy
+
+    def value(self, g_model: torch.Tensor, g_progress: torch.Tensor, z_list: List[torch.Tensor]) -> torch.Tensor:
+        """Deterministically evaluate the critic for bootstrap targets."""
+        state, _, _ = self._encode(g_model, g_progress, z_list)
+        return self.value_head(state).squeeze(-1)
+
+===== maestro/rl/specs.py =====
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from typing import Dict, List
+
+import torch
+
+
+@dataclass
+class EpisodeSpec:
+    """Specification for a single real student episode."""
+
+    task_type: str  # "classification" | "detection" | "ner"
+    config_path: str
+
+
+@dataclass
+class Transition:
+    """One step of experience collected from the environment."""
+
+    g_model: torch.Tensor
+    g_progress: torch.Tensor
+    z_list: List[torch.Tensor]
+    action_w: torch.Tensor
+    action_eta: torch.Tensor
+    action_u: torch.Tensor
+    log_prob: float
+    value: float
+    value_next: float | None = None
+    reward: float
+    cost: float
+    done: bool
+    advantage: float | None = None
+    return_: float | None = None
+    info: Dict | None = field(default_factory=dict)
+
+
+@dataclass
+class Trajectory:
+    """A full episode of interactions."""
+
+    spec: EpisodeSpec
+    transitions: List[Transition]
+    episode_reward: float
+    episode_cost: float
+    budget0: float | None = None
+    policy_version: int | None = None
+
+===== maestro/rl/student_env.py =====
+from __future__ import annotations
+
+import math
+import random
+from dataclasses import dataclass
+from typing import Dict, List, Tuple
+
+import torch
+import torch.nn.functional as F
+from torch.utils.data import DataLoader, Subset, WeightedRandomSampler
+
+from maestro.datasets import get_dataset
+from maestro.models import get_model
+from maestro.training.train_supervised import (
+    evaluate as eval_classification,
+    evaluate_by_difficulty as eval_classif_by_diff,
+)
+from maestro.training.train_shapes_detection import (
+    detection_collate as detection_collate_shapes,
+    detection_loss as detection_loss_shapes,
+    build_targets as build_targets_shapes,
+    evaluate_detection_by_difficulty as eval_detection_by_diff,
+)
+from maestro.training.train_ner import (
+    ner_collate as ner_collate_fn,
+    evaluate_ner_by_difficulty as eval_ner_by_diff,
+)
+
+
+@dataclass
+class StudentEnvConfig:
+    task_type: str  # "classification" | "detection" | "ner"
+    config_path: str  # YAML path
+    device: torch.device
+    horizon: int
+    budget_multiplier: float
+    seed: int
+    budget_jitter_frac: float = 0.1
+
+
+class StudentEnv:
+    """
+    Real teacher-student environment:
+      - loads dataset + model from YAML
+      - computes per-task budget B0 = budget_multiplier * num_epochs * |train|
+      - MAESTRO actions (w_t, eta_t, u_t) control:
+          * difficulty mixture (w_t)
+          * learning rate (eta_t)
+          * usage of remaining budget (u_t)
+    """
+
+    def __init__(self, cfg: StudentEnvConfig):
+        self.cfg = cfg
+        self.device = cfg.device
+        self.rng = random.Random(cfg.seed)
+
+        import yaml
+
+        with open(cfg.config_path, "r", encoding="utf-8") as f:
+            self.config = yaml.safe_load(f)
+
+        self.training_cfg = self.config.get("training", {})
+        self.dataset_cfg = self.config.get("dataset", {})
+
+        # For meta-training use noisy variants to match curriculum baselines.
+        variant = "noisy"
+
+        # Build datasets
+        self.train_dataset, self.val_dataset = get_dataset(self.config, variant=variant)
+
+        # Ensure dataset config carries required fields (e.g., for NER models).
+        if self.cfg.task_type == "ner":
+            self.dataset_cfg.setdefault("vocab_size", getattr(self.train_dataset, "vocab_size", None))
+            self.dataset_cfg.setdefault("num_tags", getattr(self.train_dataset, "num_tags", None))
+            self.dataset_cfg.setdefault("padding_idx", getattr(self.train_dataset, "pad_id", 0))
+            self.dataset_cfg.setdefault("label_pad_id", self.dataset_cfg.get("label_pad_id", -100))
+        self.config["dataset"] = self.dataset_cfg
+
+        # Build model
+        self.model = get_model(self.config).to(self.device)
+
+        # Optimizer
+        lr = self.training_cfg.get("learning_rate", 1e-3)
+        weight_decay = self.training_cfg.get("weight_decay", 0.0)
+        self.optimizer = torch.optim.Adam(self.model.parameters(), lr=lr, weight_decay=weight_decay)
+
+        # Base loader settings; segment loaders are rebuilt per action using with-replacement sampling.
+        self.batch_size = self.training_cfg.get("batch_size", 128 if self.cfg.task_type != "detection" else 32)
+        self.num_workers = self.training_cfg.get("num_workers", 2)
+        train_collate = None
+        val_collate = None
+        if self.cfg.task_type == "detection":
+            train_collate = detection_collate_shapes
+            val_collate = detection_collate_shapes
+        elif self.cfg.task_type == "ner":
+            train_collate = lambda batch: ner_collate_fn(
+                batch,
+                pad_id=self.dataset_cfg.get("padding_idx", 0),
+                label_pad_id=self.dataset_cfg.get("label_pad_id", -100),
+            )
+            val_collate = train_collate
+
+        self._base_train_loader = DataLoader(
+            self.train_dataset,
+            batch_size=self.batch_size,
+            shuffle=True,
+            num_workers=self.num_workers,
+            pin_memory=self.device.type == "cuda",
+            collate_fn=train_collate,
+        )
+        self._val_loader = DataLoader(
+            self.val_dataset,
+            batch_size=self.batch_size,
+            shuffle=False,
+            num_workers=self.num_workers,
+            pin_memory=self.device.type == "cuda",
+            collate_fn=val_collate,
+        )
+
+        # Budget: B0 = multiplier * num_epochs * |train|
+        self.num_epochs = int(self.training_cfg.get("num_epochs", 5))
+        self.train_size = len(self.train_dataset)
+        self.base_budget0 = int(self.cfg.budget_multiplier * self.num_epochs * self.train_size)
+        self.remaining_budget = self.base_budget0
+        self.horizon = self.cfg.horizon
+        self.budget_jitter_frac = max(0.0, float(self.cfg.budget_jitter_frac))
+        self.ema_beta = float(self.training_cfg.get("ema_beta", 0.9))
+        self.mix_entropy_coef = float(self.training_cfg.get("mix_entropy_coef", 0.01))
+        self.action_barrier_coef = float(self.training_cfg.get("action_barrier_coef", 1e-4))
+
+        # Book-keeping for grouped state
+        self.step_idx = 0
+        self.current_macro = 0.0
+        self.prev_macro = 0.0
+        self.last_lr = lr
+        self.grad_norm_ema = 1.0
+        self.last_grad_cos = 0.0
+        self.val_losses: List[float] = []
+        self.val_loss_ema: float | None = None
+        self.train_loss_ema: float | None = None
+        self.val_loss_trace: List[float] = []
+        self.last_update_ratio_ema: float = 0.0
+
+        # Curriculum groups (datasets or difficulties)
+        self.group_names, self.index_groups = self._build_groups()
+        self.per_group_scores: Dict[str, float] = {g: 0.0 for g in self.group_names}
+        self.last_seg_train_loss = 0.0
+        self.prev_grad_vec: torch.Tensor | None = None
+        self.grad_ema: torch.Tensor | None = None
+        self.last_update_ratio = 0.0
+        self.z_ema: Dict[str, torch.Tensor] = {}
+        # Fixed probe indices per group to keep probes stable across segments
+        self.probe_indices_by_group: Dict[str, List[int]] = self._build_probe_indices()
+        # Model stats cache (structural, inexpensive to reuse across steps)
+        self._model_stats: Dict[str, float] | None = None
+
+    # ---------- helpers ----------
+
+    def _build_groups(self) -> Tuple[List[str], Dict[str, List[int]]]:
+        """
+        Build permutation-invariant groups the policy can mix over.
+        Priority: dataset difficulties if present; otherwise create deterministic pseudo-groups.
+        """
+        diffs = getattr(self.train_dataset, "difficulties", None)
+        if diffs:
+            groups: Dict[str, List[int]] = {}
+            for idx, diff in enumerate(diffs):
+                key = diff if isinstance(diff, str) else getattr(diff, "value", str(diff))
+                groups.setdefault(key, []).append(idx)
+            names = sorted(groups.keys())
+            return names, groups
+
+        # Fallback: create pseudo-groups by hashing index to buckets to ensure N>1.
+        num_groups = max(3, min(5, int(math.sqrt(len(self.train_dataset)) // 100 or 3)))
+        groups = {f"group_{i}": [] for i in range(num_groups)}
+        for idx in range(len(self.train_dataset)):
+            bucket = idx % num_groups
+            groups[f"group_{bucket}"].append(idx)
+        return list(groups.keys()), groups
+
+    def _shuffle_groups_invariant(self) -> None:
+        """Randomly permute groups to exercise permutation invariance."""
+        items = list(self.index_groups.items())
+        self.rng.shuffle(items)
+        self.group_names = [k for k, _ in items]
+        self.index_groups = {k: v for k, v in items}
+
+    def _build_probe_indices(self) -> Dict[str, List[int]]:
+        """Choose a fixed, small probe set per group to keep observations stable."""
+        probe = {}
+        probe_size = int(self.training_cfg.get("probe_per_group", 32))
+        for g, idxs in self.index_groups.items():
+            if not idxs:
+                probe[g] = []
+                continue
+            k = min(len(idxs), probe_size)
+            probe[g] = self.rng.sample(list(idxs), k=k)
+        return probe
+
+    def _probe_subset_for_group(self, name: str, probe_per_group: int) -> List[int]:
+        """
+        Return a stable probe subset for a group, falling back to global sampling
+        so every group always has a descriptor.
+        """
+        idxs = self.probe_indices_by_group.get(name) or []
+        if idxs:
+            return idxs[:probe_per_group]
+        if len(self.train_dataset) == 0:
+            return []
+        # Deterministic fallback using a group-specific seed.
+        fallback_rng = random.Random(hash((name, self.cfg.seed)) & 0xFFFFFFFF)
+        k = min(len(self.train_dataset), probe_per_group)
+        return fallback_rng.sample(list(range(len(self.train_dataset))), k)
+
+    def _align_action_w(self, w_t: torch.Tensor) -> torch.Tensor:
+        """Ensure action weights align with the number of groups without dropping any."""
+        w_vec = w_t.detach().cpu().flatten()
+        n = len(self.group_names)
+        if w_vec.numel() < n:
+            pad = torch.full((n - w_vec.numel(),), 1.0 / max(n, 1))
+            w_vec = torch.cat([w_vec, pad], dim=0)
+        elif w_vec.numel() > n:
+            w_vec = w_vec[:n]
+        if float(w_vec.sum()) <= 0.0:
+            w_vec = torch.ones(n)
+        return w_vec / (w_vec.sum() + 1e-8)
+
+    def _action_barrier(self, usage: float, lr_value: float) -> float:
+        """Simple barrier to discourage boundary hugging for usage/LR."""
+        eps = 1e-6
+        lr_min, lr_max = 1e-5, 1e-1
+        penalty = 0.0
+        penalty += -math.log(max(eps, usage)) - math.log(max(eps, 1.0 - usage))
+        penalty += -math.log(max(eps, lr_value - lr_min)) - math.log(max(eps, lr_max - lr_value))
+        return penalty
+
+    def _reset_budget(self) -> None:
+        jitter = self.rng.uniform(-self.budget_jitter_frac, self.budget_jitter_frac)
+        budget = int(self.base_budget0 * (1.0 + jitter))
+        budget = max(1, budget)
+        self.budget0 = budget
+        self.remaining_budget = budget
+
+    def _dataset_sizes_by_group(self) -> Dict[str, int]:
+        return {g: len(idxs) for g, idxs in self.index_groups.items()}
+
+    def _longest_param_path(self, module: torch.nn.Module) -> int:
+        """Depth of the longest path of parameterized modules."""
+        children = list(module.children())
+        has_params = any(p.requires_grad for p in module.parameters(recurse=False))
+        if not children:
+            return 1 if has_params else 0
+        child_depths = [self._longest_param_path(ch) for ch in children]
+        return (1 if has_params else 0) + (max(child_depths) if child_depths else 0)
+
+    def _estimate_flops(self) -> float:
+        """
+        Rough forward FLOPs estimate using a single mini-batch and conv/linear hooks.
+        Falls back to 2 * num_params if shapes are unavailable.
+        """
+        num_params = sum(p.numel() for p in self.model.parameters())
+        try:
+            sample_batch = next(iter(self._base_train_loader))
+        except Exception:
+            return float(2 * num_params)
+
+        self.model.eval()
+        flops_acc = 0.0
+
+        def hook(module, inputs, output):
+            nonlocal flops_acc
+            try:
+                if isinstance(module, torch.nn.Conv2d):
+                    out = output
+                    if isinstance(out, (list, tuple)):
+                        out = out[0]
+                    if out is None:
+                        return
+                    out_h, out_w = out.shape[-2], out.shape[-1]
+                    kernel_ops = module.kernel_size[0] * module.kernel_size[1] * (module.in_channels / module.groups)
+                    flops_acc += float(kernel_ops * module.out_channels * out_h * out_w)
+                elif isinstance(module, torch.nn.Linear):
+                    flops_acc += float(module.in_features * module.out_features)
+            except Exception:
+                pass
+
+        hooks = []
+        for m in self.model.modules():
+            if isinstance(m, (torch.nn.Conv2d, torch.nn.Linear)):
+                hooks.append(m.register_forward_hook(hook))
+        try:
+            with torch.no_grad():
+                if self.cfg.task_type == "classification":
+                    images, _labels = sample_batch
+                    _ = self.model(images.to(self.device))
+                elif self.cfg.task_type == "detection":
+                    if len(sample_batch) == 3:
+                        images, _targets, _diffs = sample_batch
+                    else:
+                        images, _targets = sample_batch
+                    _ = self.model(images.to(self.device))
+                else:  # ner
+                    tokens, _labels, lengths = sample_batch[:3]
+                    _ = self.model(tokens.to(self.device), lengths=lengths.to(self.device))
+        except Exception:
+            flops_acc = float(2 * num_params)
+        finally:
+            for h in hooks:
+                h.remove()
+
+        # Forward only; multiply by 2 to account for backward as a coarse proxy.
+        if flops_acc <= 0:
+            flops_acc = float(2 * num_params)
+        return float(2.0 * flops_acc)
+
+    def _precompute_model_stats(self) -> None:
+        """Cache structural model features that do not change across steps."""
+        num_params = sum(p.numel() for p in self.model.parameters())
+        longest_depth = max(1, self._longest_param_path(self.model))
+        widths = [p.numel() for _, p in self.model.named_parameters() if p.ndim > 1] or [num_params]
+        widths_sorted = sorted(widths)
+        median_width = widths_sorted[len(widths_sorted) // 2]
+        # Use module names and module classes to infer shortcut density rather than parameter-name only.
+        residual_like = {"residual", "skip", "shortcut", "downsample"}
+        skip_hits = 0
+        param_layer_count = 0
+        for name, module in self.model.named_modules():
+            if any(tag in name.lower() for tag in residual_like):
+                skip_hits += 1
+            if any(p.requires_grad for p in module.parameters(recurse=False)):
+                param_layer_count += 1
+        skip_density = float(skip_hits) / max(1.0, float(param_layer_count))
+        flops_est = self._estimate_flops()
+        self._model_stats = {
+            "num_params": float(num_params),
+            "longest_depth": float(longest_depth),
+            "median_width": float(median_width),
+            "skip_density": float(skip_density),
+            "flops_est": float(flops_est),
+        }
+
+    # ---------- grouped state computation ----------
+
+    def _compute_g_model(self) -> torch.Tensor:
+        if self._model_stats is None:
+            self._precompute_model_stats()
+        stats = self._model_stats or {}
+        num_params = stats.get("num_params", 1.0)
+        flops = stats.get("flops_est", 2.0 * num_params)
+        depth = stats.get("longest_depth", 1.0)
+        median_width = stats.get("median_width", num_params)
+        skip_density = stats.get("skip_density", 0.0)
+        # Sparsity via robust threshold (small-magnitude mass around median/IQR)
+        with torch.no_grad():
+            weights = torch.cat([p.detach().view(-1) for p in self.model.parameters() if p.requires_grad])
+            mags = weights.abs()
+            if mags.numel() > 0:
+                med = torch.quantile(mags, 0.5)
+                iqr = torch.quantile(mags, 0.75) - torch.quantile(mags, 0.25)
+                thresh = med - 0.5 * iqr
+                sparsity = float((mags < thresh).float().mean().item())
+            else:
+                sparsity = 0.0
+        feats = [
+            math.log(num_params + 1e-8),
+            math.log(flops + 1e-8),
+            float(depth),
+            math.log(max(1.0, median_width)),
+            float(sparsity),
+            float(skip_density),
+        ]
+        return torch.tensor(feats, device=self.device, dtype=torch.float32)
+
+    def _compute_g_progress(self) -> torch.Tensor:
+        t_over_H = float(self.step_idx) / float(max(1, self.horizon))
+        B_over_B0 = float(self.remaining_budget) / float(max(1, self.budget0))
+        pg = self.optimizer.param_groups[0]
+        lr_now = float(pg.get("lr", self.last_lr))
+        betas = pg.get("betas", (0.9, 0.999))
+        momentum = float(betas[0]) if isinstance(betas, (list, tuple)) else float(betas)
+        log_wd = math.log(pg.get("weight_decay", self.training_cfg.get("weight_decay", 1e-4)) + 1e-8)
+        val_loss = self.val_loss_ema if self.val_loss_ema is not None else (self.val_losses[-1] if self.val_losses else 1.0)
+        train_loss = self.train_loss_ema if self.train_loss_ema is not None else self.last_seg_train_loss
+        train_minus_val = train_loss - val_loss
+        val_slope = 0.0
+        if len(self.val_loss_trace) >= 2:
+            xs = list(range(len(self.val_loss_trace)))
+            ys = self.val_loss_trace
+            n = float(len(xs))
+            mean_x = sum(xs) / n
+            mean_y = sum(ys) / n
+            num = sum((x - mean_x) * (y - mean_y) for x, y in zip(xs, ys))
+            den = sum((x - mean_x) ** 2 for x in xs) + 1e-8
+            val_slope = num / den
+        # Update-size proxy using last parameter norm change
+        upr = self.last_update_ratio_ema
+        cos_grad = self.last_grad_cos
+        log_gradnorm_ema = math.log(self.grad_norm_ema + 1e-8)
+        feats = [
+            t_over_H,
+            B_over_B0,
+            lr_now,
+            momentum,
+            log_wd,
+            float(val_loss),
+            train_minus_val,
+            float(val_slope),
+            upr,
+            cos_grad,
+            log_gradnorm_ema,
+        ]
+        return torch.tensor(feats, device=self.device, dtype=torch.float32)
+
+    def _compute_z_list(self) -> List[torch.Tensor]:
+        sizes = self._dataset_sizes_by_group()
+        z_list: List[torch.Tensor] = []
+        probe_per_group = max(8, self.batch_size // 2)
+        probe_batches = max(1, int(self.training_cfg.get("probe_batches", 2)))
+        self.model.eval()
+        # Helper: logits-based ECE-5
+        def _ece5_from_logits(logits: torch.Tensor, labels: torch.Tensor, ignore_index: int | None = None) -> float:
+            with torch.no_grad():
+                probs = torch.softmax(logits, dim=-1)
+                conf, preds = probs.max(dim=-1)
+                valid_mask = torch.ones_like(labels, dtype=torch.bool)
+                if ignore_index is not None:
+                    valid_mask = labels != ignore_index
+                if valid_mask.sum() == 0:
+                    return 0.1
+                conf = conf[valid_mask]
+                preds = preds[valid_mask]
+                labels_valid = labels[valid_mask]
+                bins = torch.linspace(0.0, 1.0, steps=6, device=logits.device)
+                ece = torch.tensor(0.0, device=logits.device)
+                for i in range(5):
+                    mask = (conf >= bins[i]) & (conf < bins[i + 1])
+                    if mask.sum() == 0:
+                        continue
+                    avg_conf = conf[mask].mean()
+                    acc = (preds[mask] == labels_valid[mask]).float().mean()
+                    ece = ece + torch.abs(acc - avg_conf) * (mask.float().mean())
+                return float(ece.item())
+        def _ece5_binary(probs: torch.Tensor, labels: torch.Tensor) -> float:
+            with torch.no_grad():
+                probs = probs.flatten()
+                labels = labels.float().flatten()
+                bins = torch.linspace(0.0, 1.0, steps=6, device=probs.device)
+                ece = torch.tensor(0.0, device=probs.device)
+                for i in range(5):
+                    mask = (probs >= bins[i]) & (probs < bins[i + 1])
+                    if mask.sum() == 0:
+                        continue
+                    avg_conf = probs[mask].mean()
+                    acc = (labels[mask] > 0.5).float().mean()
+                    ece = ece + torch.abs(acc - avg_conf) * (mask.float().mean())
+                return float(ece.item())
+
+        def _effective_rank(matrix: torch.Tensor) -> float:
+            # matrix: (B, D)
+            if matrix.numel() == 0:
+                return 1.0
+            mat = matrix - matrix.mean(dim=0, keepdim=True)
+            cov = mat.t().matmul(mat) / max(1, mat.shape[0] - 1)
+            # Clamp to keep numerics stable
+            eigvals = torch.linalg.eigvalsh(cov).clamp(min=1e-8)
+            trace = eigvals.sum()
+            denom = (eigvals ** 2).sum() + 1e-8
+            return float((trace * trace / denom).item())
+
+        def _cos_to_ref(vec: torch.Tensor, ref: torch.Tensor | None) -> float:
+            if vec is None or ref is None:
+                return 0.0
+            if vec.numel() == 0 or ref.numel() == 0:
+                return 0.0
+            m = min(vec.numel(), ref.numel())
+            return float(F.cosine_similarity(vec[:m], ref[:m].to(vec.device), dim=0, eps=1e-8).item())
+
+        for name in self.group_names:
+            indices = self._probe_subset_for_group(name, probe_per_group)
+            subset = Subset(self.train_dataset, indices)
+            loader = DataLoader(
+                subset,
+                batch_size=max(1, min(len(subset), probe_per_group)),
+                shuffle=False,
+                num_workers=0,
+                collate_fn=self._collate_for_task(),
+            )
+            mean_nll = 0.0
+            entropies: List[float] = []
+            per_sample_nll: List[float] = []
+            grad_norm = max(1e-3, self.grad_norm_ema)
+            cos_grad = self.last_grad_cos
+            eff_rank = 1.0
+            ece5 = 0.1
+            batches_seen = 0
+            for batch in loader:
+                if batches_seen >= probe_batches:
+                    break
+                if self.cfg.task_type == "classification":
+                    images, labels = batch
+                    images = images.to(self.device)
+                    labels = labels.to(self.device)
+                    self.model.zero_grad(set_to_none=True)
+                    logits = self.model(images)
+                    probs = torch.softmax(logits, dim=-1)
+                    entropies.extend(
+                        (-probs * torch.log(probs + 1e-8)).sum(dim=-1).detach().cpu().tolist()
+                    )
+                    nll = torch.nn.functional.cross_entropy(logits, labels, reduction="none")
+                    per_sample_nll.extend(nll.detach().cpu().tolist())
+                    grad_list = torch.autograd.grad(nll.mean(), [p for p in self.model.parameters() if p.requires_grad], allow_unused=True)
+                    grad_chunks = [g.detach().flatten() for g in grad_list if g is not None and g.numel() > 0]
+                    grad_vec = torch.cat(grad_chunks) if grad_chunks else torch.tensor([], device=self.device)
+                    if grad_vec.numel() > 0:
+                        if grad_vec.numel() > 50000:
+                            grad_vec = grad_vec[:50000]
+                        grad_norm = max(grad_norm, float(grad_vec.norm().item()))
+                        cos_grad_now = _cos_to_ref(grad_vec, self.grad_ema if self.grad_ema is not None else self.prev_grad_vec)
+                        self.last_grad_cos = 0.9 * self.last_grad_cos + 0.1 * cos_grad_now
+                        cos_grad = self.last_grad_cos
+                    eff_rank = _effective_rank(logits.detach())
+                    ece5 = _ece5_from_logits(logits, labels)
+                elif self.cfg.task_type == "ner":
+                    tokens, labels, lengths = batch[:3]
+                    tokens = tokens.to(self.device)
+                    labels = labels.to(self.device)
+                    lengths = lengths.to(self.device)
+                    self.model.zero_grad(set_to_none=True)
+                    emissions = self.model(tokens, lengths=lengths)
+                    probs = torch.softmax(emissions, dim=-1)
+                    entropies.extend(
+                        (-probs * torch.log(probs + 1e-8)).sum(dim=-1).detach().cpu().view(-1).tolist()
+                    )
+                    flat_labels = labels.view(-1)
+                    ce = torch.nn.functional.cross_entropy(
+                        emissions.view(-1, emissions.size(-1)),
+                        flat_labels,
+                        ignore_index=self.dataset_cfg.get("label_pad_id", -100),
+                        reduction="none",
+                    )
+                    per_sample_nll.extend([float(x) for x in ce.detach().cpu().view(-1)])
+                    grad_list = torch.autograd.grad(ce.mean(), [p for p in self.model.parameters() if p.requires_grad], allow_unused=True)
+                    grad_chunks = [g.detach().flatten() for g in grad_list if g is not None and g.numel() > 0]
+                    grad_vec = torch.cat(grad_chunks) if grad_chunks else torch.tensor([], device=self.device)
+                    if grad_vec.numel() > 0:
+                        if grad_vec.numel() > 50000:
+                            grad_vec = grad_vec[:50000]
+                        grad_norm = max(grad_norm, float(grad_vec.norm().item()))
+                        cos_grad_now = _cos_to_ref(grad_vec, self.grad_ema if self.grad_ema is not None else self.prev_grad_vec)
+                        self.last_grad_cos = 0.9 * self.last_grad_cos + 0.1 * cos_grad_now
+                        cos_grad = self.last_grad_cos
+                    eff_rank = _effective_rank(emissions.detach().view(emissions.size(0), -1))
+                    ece5 = _ece5_from_logits(emissions.view(-1, emissions.size(-1)), flat_labels, ignore_index=self.dataset_cfg.get("label_pad_id", -100))
+                else:  # detection -> use objectness/class entropies + loss proxy
+                    if len(batch) == 3:
+                        images, targets, _diffs = batch
+                    else:
+                        images, targets = batch
+                    images = images.to(self.device)
+                    targets = [{k: v.to(self.device) for k, v in t.items()} for t in targets]
+                    with torch.no_grad():
+                        outputs = self.model(images)
+                    if isinstance(outputs, dict) and "pred" in outputs:
+                        outputs_tensor = outputs["pred"]
+                    elif isinstance(outputs, (list, tuple)):
+                        outputs_tensor = outputs[0]
+                    else:
+                        outputs_tensor = outputs
+                    # Objectness entropy across grid
+                    obj_logits = outputs_tensor[..., 4]
+                    obj_probs = torch.sigmoid(obj_logits)
+                    obj_ent = (
+                        -obj_probs * torch.log(obj_probs + 1e-8)
+                        - (1 - obj_probs) * torch.log(1 - obj_probs + 1e-8)
+                    )
+                    entropies.append(float(obj_ent.mean().item()))
+                    # Class entropy on confident cells
+                    cls_logits = outputs_tensor[..., 5:]
+                    cls_probs = torch.softmax(cls_logits, dim=-1)
+                    cls_ent = (-cls_probs * torch.log(cls_probs + 1e-8)).sum(dim=-1)
+                    entropies.append(float(cls_ent.mean().item()))
+                    flat = outputs_tensor.view(outputs_tensor.size(0), -1)
+                    if flat.shape[1] > 2048:
+                        flat = flat[:, :2048]
+                    eff_rank = _effective_rank(flat.detach())
+                    loss, _ = detection_loss_shapes(
+                        outputs,
+                        targets,
+                        num_classes=self.dataset_cfg.get("num_classes", 3),
+                        device=self.device,
+                        weights={
+                            "coord": self.training_cfg.get("lambda_coord", 5.0),
+                            "obj": self.training_cfg.get("lambda_obj", 1.0),
+                            "noobj": self.training_cfg.get("lambda_noobj", 0.5),
+                            "cls": self.training_cfg.get("lambda_cls", 1.0),
+                        },
+                    )
+                    per_sample_nll.append(float(loss.item()))
+                    grad_norm = max(grad_norm, float(outputs_tensor.detach().norm().item()))
+                    try:
+                        obj_target, _, cls_target = build_targets_shapes(
+                            targets, outputs_tensor.shape[1], device=self.device
+                        )
+                        ece_obj = _ece5_binary(obj_probs, obj_target)
+                        cls_mask = obj_target == 1
+                        if cls_mask.any():
+                            ece_cls = _ece5_from_logits(cls_logits[cls_mask], cls_target[cls_mask])
+                        else:
+                            ece_cls = 0.1
+                        ece5 = 0.5 * (ece_obj + ece_cls)
+                    except Exception:
+                        ece5 = 0.1
+                batches_seen += 1
+
+            if per_sample_nll:
+                vals = torch.tensor(per_sample_nll)
+                mean_nll = float(vals.mean().item())
+                q75 = float(torch.quantile(vals, 0.75).item())
+                q25 = float(torch.quantile(vals, 0.25).item())
+                iqr_nll = max(0.0, q75 - q25)
+            else:
+                mean_nll = 1.0
+                iqr_nll = 0.1
+            entropy_mean = float(torch.tensor(entropies).mean().item()) if entropies else 0.5
+            # ece5 already computed from logits; fall back if missing
+            if ece5 is None:
+                ece5 = 0.1
+            z_raw = torch.tensor(
+                [
+                    max(0.01, mean_nll),
+                    max(0.01, iqr_nll),
+                    max(0.01, entropy_mean),
+                    max(0.01, ece5),
+                    math.log(max(1e-3, grad_norm)),
+                    float(cos_grad),
+                    math.log(max(1.0, eff_rank)),
+                    math.log(max(1.0, sizes.get(name, 1))),
+                ],
+                device=self.device,
+                dtype=torch.float32,
+            )
+            if name in self.z_ema:
+                z_raw = self.ema_beta * self.z_ema[name] + (1 - self.ema_beta) * z_raw
+            self.z_ema[name] = z_raw.detach()
+            z_list.append(z_raw)
+        return z_list
+
+    def _collate_for_task(self):
+        if self.cfg.task_type == "detection":
+            return detection_collate_shapes
+        if self.cfg.task_type == "ner":
+            return lambda batch: ner_collate_fn(
+                batch,
+                pad_id=self.dataset_cfg.get("padding_idx", 0),
+                label_pad_id=self.dataset_cfg.get("label_pad_id", -100),
+            )
+        return None
+
+    def _compute_val_loss(self) -> float:
+        """Compute a validation loss aligned with the paper's progress block."""
+        self.model.eval()
+        total_loss = 0.0
+        total_count = 0
+        with torch.no_grad():
+            if self.cfg.task_type == "classification":
+                for images, labels in self._val_loader:
+                    images = images.to(self.device)
+                    labels = labels.to(self.device)
+                    logits = self.model(images)
+                    loss = torch.nn.functional.cross_entropy(logits, labels, reduction="sum")
+                    total_loss += float(loss.item())
+                    total_count += labels.numel()
+            elif self.cfg.task_type == "detection":
+                weights = {
+                    "coord": self.training_cfg.get("lambda_coord", 5.0),
+                    "obj": self.training_cfg.get("lambda_obj", 1.0),
+                    "noobj": self.training_cfg.get("lambda_noobj", 0.5),
+                    "cls": self.training_cfg.get("lambda_cls", 1.0),
+                }
+                for batch in self._val_loader:
+                    if len(batch) == 3:
+                        images, targets, _diffs = batch
+                    else:
+                        images, targets = batch
+                    images = images.to(self.device)
+                    targets = [{k: v.to(self.device) for k, v in t.items()} for t in targets]
+                    preds = self.model(images)
+                    loss, _ = detection_loss_shapes(
+                        preds,
+                        targets,
+                        num_classes=self.dataset_cfg.get("num_classes", 3),
+                        device=self.device,
+                        weights=weights,
+                    )
+                    batch_size = images.size(0)
+                    total_loss += float(loss.item()) * batch_size
+                    total_count += batch_size
+            else:  # ner
+                for batch in self._val_loader:
+                    tokens, labels, lengths = batch[:3]
+                    tokens = tokens.to(self.device)
+                    labels = labels.to(self.device)
+                    lengths = lengths.to(self.device)
+                    emissions = self.model(tokens, lengths=lengths)
+                    B, T, C = emissions.shape
+                    loss = torch.nn.functional.cross_entropy(
+                        emissions.view(B * T, C),
+                        labels.view(B * T),
+                        ignore_index=self.dataset_cfg.get("label_pad_id", -100),
+                        reduction="sum",
+                    )
+                    total_loss += float(loss.item())
+                    total_count += B * T
+        return total_loss / max(1, total_count)
+
+    def _param_norm(self) -> float:
+        with torch.no_grad():
+            norms = [p.detach().norm().item() for p in self.model.parameters() if p.requires_grad]
+        return sum(norms) / max(1, len(norms))
+
+    # ---------- public API ----------
+
+    def reset(self) -> Tuple[torch.Tensor, torch.Tensor, List[torch.Tensor]]:
+        self._reset_budget()
+        self.step_idx = 0
+        self.current_macro = 0.0
+        self.prev_macro = 0.0
+        self.val_losses = []
+        self.grad_norm_ema = 1.0
+        self.last_grad_cos = 0.0
+        self.prev_grad_vec = None
+        self.last_seg_train_loss = 0.0
+        self.grad_ema = None
+        self.last_update_ratio = 0.0
+        self.last_update_ratio_ema = 0.0
+        self.val_loss_ema = None
+        self.train_loss_ema = None
+        self.val_loss_trace = []
+        self.z_ema = {}
+        self._shuffle_groups_invariant()
+        self.per_group_scores = {g: 0.0 for g in self.group_names}
+        self.probe_indices_by_group = self._build_probe_indices()
+
+        self._evaluate_and_update_metrics()
+        g_model = self._compute_g_model()
+        g_progress = self._compute_g_progress()
+        z_list = self._compute_z_list()
+        return g_model, g_progress, z_list
+
+    def step(
+        self,
+        w_t: torch.Tensor,
+        eta_t: torch.Tensor,
+        u_t: torch.Tensor,
+    ) -> Tuple[torch.Tensor, torch.Tensor, List[torch.Tensor], float, float, bool, Dict]:
+        base_budget = self.remaining_budget
+        m_t = max(1, int(round(float(u_t.item()) * float(base_budget)))) if base_budget > 0 else 0
+        m_t = min(m_t, self.remaining_budget)
+        self.remaining_budget -= m_t
+        self.step_idx += 1
+        if m_t <= 0:
+            g_model = self._compute_g_model()
+            g_progress = self._compute_g_progress()
+            z_list = self._compute_z_list()
+            info = {
+                "macro_acc": self.current_macro,
+                "spent": 0.0,
+                "remaining_budget": self.remaining_budget,
+                "budget0": self.budget0,
+                "total_loss": self.last_seg_train_loss,
+                "mix": {},
+                "lr": self.last_lr,
+                "usage": float(u_t.item()),
+            }
+            done = self.step_idx >= self.horizon or self.remaining_budget <= 0
+            return g_model, g_progress, z_list, 0.0, 0.0, done, info
+
+        # Set LR
+        lr_value = float(eta_t.item())
+        self.last_lr = lr_value
+        for pg in self.optimizer.param_groups:
+            pg["lr"] = lr_value
+
+        # Map w_t over groups (pad/trim to keep permutation invariance)
+        w_vec = self._align_action_w(w_t)
+        weights_dict = {name: float(w) for name, w in zip(self.group_names, w_vec.tolist())}
+
+        # With-replacement sampling over the whole dataset using group weights.
+        per_example_weights = torch.zeros(len(self.train_dataset), dtype=torch.float)
+        for g_name, idxs in self.index_groups.items():
+            if not idxs:
+                continue
+            w = weights_dict.get(g_name, 0.0)
+            per_example_weights[idxs] = w / max(1, len(idxs))
+        if float(per_example_weights.sum()) <= 0.0:
+            per_example_weights += 1.0 / max(1, len(self.train_dataset))
+        sampler = WeightedRandomSampler(weights=per_example_weights, num_samples=m_t, replacement=True)
+        seg_loader = DataLoader(
+            self.train_dataset,
+            batch_size=self.batch_size,
+            sampler=sampler,
+            num_workers=self.num_workers,
+            pin_memory=self.device.type == "cuda",
+            collate_fn=self._collate_for_task(),
+        )
+
+        self.model.train()
+        total_loss = 0.0
+        steps_done = 0
+        last_grad_vec = None
+        param_norm_before = self._param_norm()
+
+        for batch in seg_loader:
+            self.optimizer.zero_grad()
+
+            if self.cfg.task_type == "classification":
+                images, labels = batch
+                images = images.to(self.device)
+                labels = labels.to(self.device)
+                logits = self.model(images)
+                loss = torch.nn.functional.cross_entropy(logits, labels)
+            elif self.cfg.task_type == "detection":
+                if len(batch) == 3:
+                    images, targets, _diffs = batch
+                else:
+                    images, targets = batch
+                images = images.to(self.device)
+                targets = [{k: v.to(self.device) for k, v in t.items()} for t in targets]
+                loss, _ = detection_loss_shapes(
+                    self.model(images),
+                    targets,
+                    num_classes=self.dataset_cfg.get("num_classes", 3),
+                    device=self.device,
+                    weights={
+                        "coord": self.training_cfg.get("lambda_coord", 5.0),
+                        "obj": self.training_cfg.get("lambda_obj", 1.0),
+                        "noobj": self.training_cfg.get("lambda_noobj", 0.5),
+                        "cls": self.training_cfg.get("lambda_cls", 1.0),
+                    },
+                )
+            else:  # ner
+                tokens, labels, lengths = batch[:3]
+                tokens = tokens.to(self.device)
+                labels = labels.to(self.device)
+                lengths = lengths.to(self.device)
+                emissions = self.model(tokens, lengths=lengths)
+                B, T, C = emissions.shape
+                loss = torch.nn.functional.cross_entropy(
+                    emissions.view(B * T, C),
+                    labels.view(B * T),
+                    ignore_index=self.dataset_cfg.get("label_pad_id", -100),
+                )
+
+            loss.backward()
+            grad_vec = torch.cat([p.grad.detach().flatten() for p in self.model.parameters() if p.grad is not None])
+            if grad_vec.numel() > 50000:
+                grad_vec = grad_vec[:50000]  # keep logging affordable
+            if last_grad_vec is None:
+                last_grad_vec = grad_vec.clone()
+            grad_norm = torch.nn.utils.clip_grad_norm_(self.model.parameters(), max_norm=5.0)
+            self.optimizer.step()
+
+            # Grad cosine to EMA of previous segment
+            if self.prev_grad_vec is not None and self.prev_grad_vec.numel() > 0 and grad_vec.numel() > 0:
+                m = min(self.prev_grad_vec.numel(), grad_vec.numel())
+                cos_val = F.cosine_similarity(
+                    grad_vec[:m], self.prev_grad_vec[:m].to(grad_vec.device), dim=0, eps=1e-8
+                )
+                self.last_grad_cos = 0.9 * self.last_grad_cos + 0.1 * float(cos_val.item())
+            self.prev_grad_vec = grad_vec.detach().cpu()
+            if self.grad_ema is None or self.grad_ema.numel() != grad_vec.numel():
+                self.grad_ema = grad_vec.detach().cpu()
+            else:
+                self.grad_ema = 0.9 * self.grad_ema + 0.1 * grad_vec.detach().cpu()
+
+            total_loss += float(loss.item())
+            self.grad_norm_ema = 0.9 * self.grad_norm_ema + 0.1 * float(grad_norm.item())
+            steps_done += 1
+
+        self.last_seg_train_loss = total_loss / max(1, steps_done)
+        param_norm_after = self._param_norm()
+        self.last_update_ratio = abs(param_norm_after - param_norm_before) / max(1e-6, param_norm_before)
+        if self.train_loss_ema is None:
+            self.train_loss_ema = self.last_seg_train_loss
+        else:
+            self.train_loss_ema = self.ema_beta * self.train_loss_ema + (1 - self.ema_beta) * self.last_seg_train_loss
+        self.last_update_ratio_ema = self.ema_beta * self.last_update_ratio_ema + (1 - self.ema_beta) * self.last_update_ratio
+
+        macro_before = self.current_macro
+        self._evaluate_and_update_metrics()
+        macro_after = self.current_macro
+        mix_entropy = -(w_vec * (w_vec + 1e-8).log()).sum()
+        barrier_pen = self._action_barrier(float(u_t.item()), lr_value)
+        reward = macro_after - macro_before + self.mix_entropy_coef * float(mix_entropy.item()) - self.action_barrier_coef * barrier_pen
+        cost = float(m_t)
+
+        g_model = self._compute_g_model()
+        g_progress = self._compute_g_progress()
+        z_list = self._compute_z_list()
+        done = self.step_idx >= self.horizon or self.remaining_budget <= 0
+
+        info = {
+            "macro_acc": self.current_macro,
+            "spent": cost,
+            "remaining_budget": self.remaining_budget,
+            "budget0": self.budget0,
+            "total_loss": self.last_seg_train_loss,
+            "mix": weights_dict,
+            "lr": lr_value,
+            "usage": float(u_t.item()),
+            "mix_entropy": float(mix_entropy.item()),
+            "barrier_penalty": float(barrier_pen),
+        }
+        return g_model, g_progress, z_list, float(reward), cost, done, info
+
+    def _evaluate_and_update_metrics(self) -> None:
+        self.model.eval()
+        val_loss_current: float | None = None
+        with torch.no_grad():
+            if self.cfg.task_type == "classification":
+                acc = eval_classification(self.model, self._val_loader, self.device)
+                if hasattr(self.val_dataset, "difficulties"):
+                    diff_metrics = eval_classif_by_diff(
+                        self.model,
+                        self.val_dataset,
+                        device=self.device,
+                        batch_size=self.batch_size,
+                        num_workers=self.num_workers,
+                    )
+                    per_diff = diff_metrics.get("per_difficulty", {}) if diff_metrics else {}
+                    self.per_group_scores = {k: float(v) for k, v in per_diff.items()}
+                    self.current_macro = float(diff_metrics.get("macro_accuracy", acc)) if diff_metrics else float(acc)
+                else:
+                    self.per_group_scores = {g: float(acc) for g in self.group_names}
+                    self.current_macro = float(acc)
+                val_loss_current = self._compute_val_loss()
+
+            elif self.cfg.task_type == "detection":
+                weights = {
+                    "coord": self.training_cfg.get("lambda_coord", 5.0),
+                    "obj": self.training_cfg.get("lambda_obj", 1.0),
+                    "noobj": self.training_cfg.get("lambda_noobj", 0.5),
+                    "cls": self.training_cfg.get("lambda_cls", 1.0),
+                }
+                diff_metrics = eval_detection_by_diff(
+                    model=self.model,
+                    dataset=self.val_dataset,
+                    device=self.device,
+                    num_classes=self.dataset_cfg.get("num_classes", 3),
+                    weights=weights,
+                    batch_size=self.batch_size,
+                    num_workers=self.num_workers,
+                )
+                if diff_metrics is not None:
+                    per_diff = diff_metrics.get("per_difficulty", {})
+                    per_diff_95 = diff_metrics.get("per_difficulty_map5095", {})
+                    merged = {
+                        g: float(per_diff_95.get(g, per_diff.get(g, 0.0))) for g in self.group_names
+                    }
+                    self.per_group_scores = merged
+                    macro = diff_metrics.get("macro_map5095")
+                    if macro is None:
+                        macro = diff_metrics.get("macro_accuracy", 0.0)
+                    self.current_macro = float(macro if macro is not None else 0.0)
+                else:
+                    self.per_group_scores = {g: 0.0 for g in self.group_names}
+                val_loss_current = self._compute_val_loss()
+
+            else:  # ner
+                diff_metrics = eval_ner_by_diff(
+                    model=self.model,
+                    dataset=self.val_dataset,
+                    device=self.device,
+                    pad_id=self.dataset_cfg.get("padding_idx", 0),
+                    label_pad_id=self.dataset_cfg.get("label_pad_id", -100),
+                    batch_size=self.batch_size,
+                    num_workers=self.num_workers,
+                    id_to_label=getattr(self.val_dataset, "label_to_id_inv"),
+                    o_tag_id=None,
+                    confidence_threshold=self.training_cfg.get("ner_confidence_threshold", 0.0),
+                    min_span_len=self.training_cfg.get("min_entity_length", 1),
+                    max_span_len=self.training_cfg.get("max_entity_length"),
+                )
+                if diff_metrics is not None:
+                    per_diff = diff_metrics.get("per_difficulty_token_acc", {})
+                    self.per_group_scores = {k: float(v) for k, v in per_diff.items()}
+                    self.current_macro = float(diff_metrics.get("macro_accuracy", 0.0))
+                else:
+                    self.per_group_scores = {g: 0.0 for g in self.group_names}
+                val_loss_current = self._compute_val_loss()
+        if val_loss_current is not None:
+            self.val_losses.append(val_loss_current)
+            if self.val_loss_ema is None:
+                self.val_loss_ema = float(val_loss_current)
+            else:
+                self.val_loss_ema = self.ema_beta * float(self.val_loss_ema) + (1 - self.ema_beta) * float(val_loss_current)
+            self.val_loss_trace.append(self.val_loss_ema)
 
 ===== maestro/datasets/__init__.py =====
 """Dataset factory for MAESTRO experiments."""
@@ -3061,6 +3547,1153 @@ def tiny_yolo_postprocess(
 
 __all__ = ["TinyYoloDetector", "tiny_yolo_postprocess"]
 
+===== maestro/training/train_ner.py =====
+"""Training entrypoint for ATIS-mini NER with a BiLSTM tagger."""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import random
+from collections import defaultdict
+from datetime import datetime
+from pathlib import Path
+from typing import Callable, Dict, List, Optional
+
+import matplotlib
+
+matplotlib.use("Agg")
+import matplotlib.pyplot as plt
+import numpy as np
+import torch
+import yaml
+import torch.nn.functional as F
+from sklearn.metrics import f1_score
+from torch import optim
+from torch.utils.data import DataLoader
+from tqdm import tqdm
+
+from maestro.datasets import get_dataset
+from maestro.datasets.noise import Difficulty
+from maestro.models import get_model
+from maestro.training.curriculum_dataloader import create_curriculum_dataloader
+from maestro.training.curriculum_schedulers import SegmentMetrics, get_scheduler
+
+
+def make_run_id(seed: int | None, suffix: str | None = None) -> str:
+    run_id = datetime.now().strftime("%Y%m%d_%H%M%S")
+    if seed is not None and suffix:
+        return f"{run_id}_seed{seed}_{suffix}"
+    if seed is not None:
+        return f"{run_id}_seed{seed}"
+    if suffix:
+        return f"{run_id}_{suffix}"
+    return run_id
+
+
+def set_seed(seed: int | None) -> None:
+    if seed is None:
+        return
+    random.seed(seed)
+    np.random.seed(seed)
+    torch.manual_seed(seed)
+    torch.cuda.manual_seed_all(seed)
+    torch.backends.cudnn.deterministic = True
+    torch.backends.cudnn.benchmark = False
+
+
+def load_config(path: str) -> Dict:
+    with open(path, "r", encoding="utf-8") as f:
+        return yaml.safe_load(f)
+
+
+def load_curriculum_kwargs(arg: Optional[str]) -> Dict:
+    """Parse curriculum config from JSON string or path."""
+    if not arg:
+        return {}
+    path = Path(arg)
+    if path.exists():
+        with path.open("r", encoding="utf-8") as f:
+            return json.load(f)
+    try:
+        return json.loads(arg)
+    except Exception:
+        print(f"[curriculum] Unable to parse curriculum config: {arg}. Using defaults.")
+        return {}
+
+
+def save_history_plots(
+    history: List[Dict],
+    run_dir: Path,
+    run_id: str,
+) -> str | None:
+    """
+    Given a per-epoch history (list of dicts with 'epoch' and metric keys),
+    create a single PNG with one subplot per metric (excluding 'epoch').
+
+    Returns:
+        The string path to the saved image, or None if history is empty
+        or metrics are not plottable.
+    """
+    if not history:
+        return None
+
+    epochs = [h.get("epoch", i + 1) for i, h in enumerate(history)]
+
+    all_keys = set()
+    for h in history:
+        all_keys.update(h.keys())
+    metric_keys = sorted(k for k in all_keys if k != "epoch")
+
+    metric_values: Dict[str, List[float]] = {}
+    for key in metric_keys:
+        vals = [h.get(key) for h in history]
+        if any(v is not None for v in vals):
+            metric_values[key] = vals
+
+    if not metric_values:
+        return None
+
+    import math
+
+    num_metrics = len(metric_values)
+    n_cols = min(3, num_metrics)
+    n_rows = math.ceil(num_metrics / n_cols)
+
+    fig, axes = plt.subplots(n_rows, n_cols, figsize=(4 * n_cols, 3 * n_rows))
+    axes = np.array(axes).reshape(-1)
+
+    for ax_idx, (metric_name, vals) in enumerate(metric_values.items()):
+        ax = axes[ax_idx]
+        y = [float(v) if v is not None else np.nan for v in vals]
+        ax.plot(epochs, y, marker="o", linewidth=1.5)
+        ax.set_title(metric_name, fontsize=10)
+        ax.set_xlabel("epoch")
+        ax.grid(True, linestyle="--", alpha=0.3)
+
+    for ax in axes[len(metric_values) :]:
+        ax.axis("off")
+
+    fig.tight_layout()
+    run_dir.mkdir(parents=True, exist_ok=True)
+    out_path = run_dir / f"{run_id}_history.png"
+    fig.savefig(out_path, dpi=200, bbox_inches="tight")
+    plt.close(fig)
+
+    return str(out_path)
+
+
+def auto_adjust_batch_size(training_cfg: Dict) -> int:
+    base = training_cfg.get("batch_size", 32)
+    override = os.environ.get("BATCH_SIZE_OVERRIDE")
+    if override:
+        try:
+            base = int(override)
+            print(f"[batch-size] Using override batch size: {base}")
+        except ValueError:
+            print(f"[batch-size] Invalid BATCH_SIZE_OVERRIDE={override}, ignoring.")
+    multiplier = float(os.environ.get("BATCH_SIZE_MULTIPLIER", "1.0"))
+    base = max(1, int(base * multiplier))
+    training_cfg["batch_size"] = base
+    return base
+
+
+def compute_ner_class_weights(
+    dataset,
+    num_tags: int,
+    o_tag_id: int | None = None,
+    o_tag_weight_multiplier: float = 0.3,
+    power: float = 0.5,
+) -> torch.Tensor:
+    """Compute inverse-frequency weights with extra down-weighting for 'O'."""
+    counts = torch.zeros(num_tags, dtype=torch.float)
+    for i in range(len(dataset)):
+        tokens, labels = dataset[i][:2]
+        for lab in labels:
+            counts[int(lab.item())] += 1
+    counts = counts.clamp(min=1.0)
+    weights = counts.pow(-power)
+    weights /= weights.mean()
+    if o_tag_id is not None:
+        weights[o_tag_id] *= o_tag_weight_multiplier
+    return weights
+
+
+def token_focal_loss(
+    logits: torch.Tensor,
+    targets: torch.Tensor,
+    gamma: float = 2.0,
+    weight: torch.Tensor | None = None,
+    ignore_index: int = -100,
+) -> torch.Tensor:
+    log_probs = F.log_softmax(logits, dim=-1)
+    probs = log_probs.exp()
+    valid_mask = targets != ignore_index
+    if not valid_mask.any():
+        return logits.new_tensor(0.0)
+    log_probs = log_probs[valid_mask]
+    probs = probs[valid_mask]
+    targets = targets[valid_mask].long()
+    one_hot = F.one_hot(targets, num_classes=log_probs.size(-1)).float()
+    pt = (probs * one_hot).sum(dim=-1)
+    focal_factor = (1 - pt).pow(gamma)
+    ce = -(log_probs * one_hot)
+    if weight is not None:
+        ce = ce * weight.to(logits.device)
+    loss = (focal_factor.unsqueeze(-1) * ce).sum(dim=-1)
+    return loss.mean()
+
+
+def apply_confidence_threshold(
+    logits: torch.Tensor,
+    preds: torch.Tensor,
+    mask: torch.Tensor | None,
+    o_tag_id: int | None,
+    threshold: float,
+) -> torch.Tensor:
+    if o_tag_id is None or threshold <= 0:
+        return preds
+    probs = torch.softmax(logits, dim=-1)
+    pred_probs = probs.gather(-1, preds.unsqueeze(-1)).squeeze(-1)
+    below = pred_probs < threshold
+    if mask is not None:
+        below = below & mask
+    adjusted = preds.clone()
+    adjusted[below] = o_tag_id
+    return adjusted
+
+
+def crf_label_smoothing_loss(
+    emissions: torch.Tensor,
+    labels: torch.Tensor,
+    mask: torch.Tensor,
+    smoothing: float,
+) -> torch.Tensor:
+    smoothing = float(max(0.0, smoothing))
+    if smoothing <= 0:
+        return emissions.new_tensor(0.0)
+    num_tags = emissions.size(-1)
+    smoothed = torch.full(
+        (*labels.shape, num_tags),
+        fill_value=smoothing / num_tags,
+        device=emissions.device,
+    )
+    smoothed.scatter_(-1, labels.unsqueeze(-1), (1 - smoothing) + smoothing / num_tags)
+    log_probs = F.log_softmax(emissions, dim=-1)
+    token_loss = -(smoothed * log_probs).sum(dim=-1)
+    token_loss = (token_loss * mask.float()).sum() / mask.float().sum().clamp(min=1.0)
+    return token_loss
+
+
+def _tune_batch_size_ner(
+    model: torch.nn.Module,
+    dataset,
+    training_cfg: Dict,
+    device: torch.device,
+    loss_fn: Callable[[torch.Tensor, torch.Tensor, torch.Tensor], torch.Tensor],
+    pad_id: int,
+    label_pad_id: int,
+) -> int:
+    if os.environ.get("AUTO_MAX_BATCH", "1").lower() not in {"1", "true", "yes"}:
+        return training_cfg.get("batch_size", 32)
+
+    base = training_cfg.get("batch_size", 32)
+    max_factor = int(os.environ.get("AUTO_MAX_BATCH_MAX_FACTOR", "8"))
+    candidate = base
+    best: int | None = None
+    max_candidate = max(base * max_factor, base)
+    tokens = labels = lengths = logits = loss = loader = None
+
+    def collate(batch):
+        return ner_collate(batch, pad_id, label_pad_id)
+
+    while 1 <= candidate <= max_candidate:
+        try:
+            loader = DataLoader(
+                dataset,
+                batch_size=candidate,
+                shuffle=False,
+                num_workers=0,
+                collate_fn=collate,
+            )
+            tokens, labels, lengths = next(iter(loader))
+            tokens = tokens.to(device)
+            labels = labels.to(device)
+            lengths = lengths.to(device)
+            model.train()
+            model.zero_grad(set_to_none=True)
+            logits = model(tokens, lengths)
+            loss = loss_fn(logits, labels, lengths)
+            loss.backward()
+            del loader, tokens, labels, lengths, logits, loss
+            if device.type == "cuda":
+                torch.cuda.empty_cache()
+            best = candidate
+            candidate *= 2
+        except RuntimeError as e:
+            if "out of memory" in str(e).lower():
+                if device.type == "cuda":
+                    torch.cuda.empty_cache()
+                # If even the starting point does not fit, shrink and retry.
+                if best is None and candidate > 1:
+                    candidate = max(candidate // 2, 1)
+                    continue
+                break
+            raise
+        finally:
+            loader = None
+            tokens = None
+            labels = None
+            lengths = None
+            logits = None
+            loss = None
+    if best is None:
+        best = max(1, min(candidate, base))
+        print(f"[batch-size] Unable to fit batch size {base}, falling back to {best}")
+    elif best != base:
+        print(f"[batch-size] AUTO_MAX_BATCH enabled: {base} -> {best}")
+    training_cfg["batch_size"] = best
+    return best
+
+
+def ner_collate(batch, pad_id: int, label_pad_id: int):
+    if batch and len(batch[0]) == 3:
+        tokens, labels, diffs = zip(*batch)
+    else:
+        tokens, labels = zip(*batch)
+        diffs = None
+    lengths = torch.tensor([len(seq) for seq in tokens], dtype=torch.long)
+    max_len = int(lengths.max().item())
+    token_batch = torch.full((len(batch), max_len), pad_id, dtype=torch.long)
+    label_batch = torch.full((len(batch), max_len), label_pad_id, dtype=torch.long)
+    for i, (tok, lab) in enumerate(zip(tokens, labels)):
+        token_batch[i, : len(tok)] = tok
+        label_batch[i, : len(lab)] = lab
+    if diffs is None:
+        return token_batch, label_batch, lengths
+    return token_batch, label_batch, lengths, list(diffs)
+
+
+def _extract_spans_from_ids(
+    label_ids: torch.Tensor,
+    id_to_label: Dict[int, str],
+    label_pad_id: int,
+    min_span_len: int = 1,
+    max_span_len: int | None = None,
+) -> set[tuple[int, int, str]]:
+    """Convert a sequence of label ids into BIO spans (start, end, label)."""
+    spans: set[tuple[int, int, str]] = set()
+    curr_label = None
+    start = None
+    seq = [id_to_label.get(int(x), "O") for x in label_ids.tolist() if int(x) != label_pad_id]
+    for idx, tag in enumerate(seq):
+        if tag.startswith("B-"):
+            if curr_label is not None:
+                spans.add((start, idx - 1, curr_label))
+            curr_label = tag[2:]
+            start = idx
+        elif tag.startswith("I-"):
+            ent = tag[2:]
+            if curr_label is None or ent != curr_label:
+                if curr_label is not None:
+                    spans.add((start, idx - 1, curr_label))
+                curr_label = ent
+                start = idx
+        else:
+            if curr_label is not None:
+                spans.add((start, idx - 1, curr_label))
+                curr_label = None
+                start = None
+    if curr_label is not None:
+        spans.add((start, len(seq) - 1, curr_label))
+    filtered: set[tuple[int, int, str]] = set()
+    for s in spans:
+        length = s[1] - s[0] + 1
+        if length < min_span_len:
+            continue
+        if max_span_len is not None and length > max_span_len:
+            continue
+        if s[2] != "O":
+            filtered.add(s)
+    return filtered
+
+
+def run_epoch(
+    model: torch.nn.Module,
+    loader: DataLoader,
+    optimizer: optim.Optimizer | None,
+    device: torch.device,
+    loss_fn: Callable[[torch.Tensor, torch.Tensor, torch.Tensor], torch.Tensor],
+    label_pad_id: int,
+    id_to_label: Dict[int, str],
+    o_tag_id: int | None = None,
+    confidence_threshold: float = 0.0,
+    min_span_len: int = 1,
+    max_span_len: int | None = None,
+) -> Dict[str, float]:
+    train_mode = optimizer is not None
+    model.train(train_mode)
+    total_loss = 0.0
+    total_samples = 0
+    total_tokens = 0
+    total_correct = 0
+    tp = fp = fn = 0
+    token_true_parts: List[torch.Tensor] = []
+    token_pred_parts: List[torch.Tensor] = []
+
+    for batch in tqdm(loader, desc="train" if train_mode else "val"):
+        if len(batch) == 4:
+            tokens, labels, lengths, _diffs = batch
+        else:
+            tokens, labels, lengths = batch
+        tokens = tokens.to(device)
+        labels = labels.to(device)
+        lengths = lengths.to(device)
+
+        logits = model(tokens, lengths)
+        loss = loss_fn(logits, labels, lengths)
+
+        if train_mode:
+            optimizer.zero_grad()
+            loss.backward()
+            optimizer.step()
+
+        mask = labels != label_pad_id
+        if getattr(model, "use_crf", False) and getattr(model, "crf", None) is not None:
+            preds = model.decode(logits, mask=mask)
+        else:
+            preds = logits.argmax(dim=-1)
+        if confidence_threshold > 0:
+            preds = apply_confidence_threshold(logits, preds, mask, o_tag_id, confidence_threshold)
+        total_correct += ((preds == labels) & mask).sum().item()
+        total_tokens += mask.sum().item()
+        labels_masked = labels[mask]
+        preds_masked = preds[mask]
+        if labels_masked.numel() > 0:
+            token_true_parts.append(labels_masked.detach().cpu())
+            token_pred_parts.append(preds_masked.detach().cpu())
+
+        # Span-level bookkeeping.
+        for pred_seq, gold_seq, seq_len in zip(preds, labels, lengths):
+            L = int(seq_len.item())
+            pred_seq = pred_seq[:L]
+            gold_seq = gold_seq[:L]
+            pred_spans = _extract_spans_from_ids(
+                pred_seq,
+                id_to_label,
+                label_pad_id,
+                min_span_len=min_span_len,
+                max_span_len=max_span_len,
+            )
+            gold_spans = _extract_spans_from_ids(
+                gold_seq,
+                id_to_label,
+                label_pad_id,
+                min_span_len=min_span_len,
+                max_span_len=max_span_len,
+            )
+            tp += len(pred_spans & gold_spans)
+            fp += len(pred_spans - gold_spans)
+            fn += len(gold_spans - pred_spans)
+
+        batch_size = tokens.size(0)
+        total_loss += loss.item() * batch_size
+        total_samples += batch_size
+
+    avg_loss = total_loss / max(total_samples, 1)
+    token_acc = total_correct / max(total_tokens, 1)
+    macro_f1 = 0.0
+    micro_f1 = 0.0
+    if token_true_parts:
+        y_true = torch.cat(token_true_parts).numpy()
+        y_pred = torch.cat(token_pred_parts).numpy()
+        macro_f1 = float(f1_score(y_true, y_pred, average="macro", zero_division=0))
+        micro_f1 = float(f1_score(y_true, y_pred, average="micro", zero_division=0))
+    precision = tp / max(tp + fp, 1)
+    recall = tp / max(tp + fn, 1)
+    f1 = 0.0 if precision + recall == 0 else 2 * precision * recall / (precision + recall)
+    return {
+        "loss": avg_loss,
+        "token_acc": token_acc,
+        "macro_f1": macro_f1,
+        "micro_f1": micro_f1,
+        "span_precision": precision,
+        "span_recall": recall,
+        "span_f1": f1,
+    }
+
+
+def evaluate_ner_by_difficulty(
+    model: torch.nn.Module,
+    dataset,
+    device: torch.device,
+    pad_id: int,
+    label_pad_id: int,
+    batch_size: int,
+    num_workers: int,
+    id_to_label: Dict[int, str],
+    o_tag_id: int | None = None,
+    confidence_threshold: float = 0.0,
+    min_span_len: int = 1,
+    max_span_len: int | None = None,
+):
+    """Compute token accuracy per difficulty on noisy ATIS variants."""
+    if not getattr(dataset, "difficulties", None):
+        return None
+    original_flag = getattr(dataset, "return_difficulty", False)
+    dataset.return_difficulty = True
+    collate = lambda batch: ner_collate(batch, pad_id, label_pad_id)
+    loader = DataLoader(
+        dataset,
+        batch_size=batch_size,
+        shuffle=False,
+        num_workers=num_workers,
+        pin_memory=device.type == "cuda",
+        collate_fn=collate,
+    )
+    stats = {d.value: {"correct": 0, "total": 0, "tp": 0, "fp": 0, "fn": 0} for d in Difficulty}
+    model.eval()
+    use_crf = getattr(model, "use_crf", False) and getattr(model, "crf", None) is not None
+    with torch.no_grad():
+        for tokens, labels, lengths, diffs in loader:
+            tokens = tokens.to(device)
+            labels = labels.to(device)
+            lengths = lengths.to(device)
+            logits = model(tokens, lengths)
+            mask = labels != label_pad_id
+            if use_crf:
+                preds = model.decode(logits, mask=mask)
+            else:
+                preds = logits.argmax(dim=-1)
+            if confidence_threshold > 0:
+                preds = apply_confidence_threshold(logits, preds, mask, o_tag_id, confidence_threshold)
+            mask = labels != label_pad_id
+            for idx, diff in enumerate(diffs):
+                key = diff if isinstance(diff, str) else getattr(diff, "value", str(diff))
+                seq_len = int(lengths[idx].item())
+                seq_mask = mask[idx, :seq_len]
+                correct = ((preds[idx, :seq_len] == labels[idx, :seq_len]) & seq_mask).sum().item()
+                total = seq_mask.sum().item()
+                stats.setdefault(key, {"correct": 0, "total": 0, "tp": 0, "fp": 0, "fn": 0})
+                stats[key]["correct"] += correct
+                stats[key]["total"] += total
+                pred_spans = _extract_spans_from_ids(
+                    preds[idx, :seq_len],
+                    id_to_label,
+                    label_pad_id,
+                    min_span_len=min_span_len,
+                    max_span_len=max_span_len,
+                )
+                gold_spans = _extract_spans_from_ids(
+                    labels[idx, :seq_len],
+                    id_to_label,
+                    label_pad_id,
+                    min_span_len=min_span_len,
+                    max_span_len=max_span_len,
+                )
+                stats[key]["tp"] += len(pred_spans & gold_spans)
+                stats[key]["fp"] += len(pred_spans - gold_spans)
+                stats[key]["fn"] += len(gold_spans - pred_spans)
+    dataset.return_difficulty = original_flag
+    per_span_f1 = {}
+    per_token_acc = {}
+    macro_acc = None
+    macro_f1 = None
+    if stats:
+        for k, v in stats.items():
+            acc = v["correct"] / max(v["total"], 1)
+            precision = v["tp"] / max(v["tp"] + v["fp"], 1)
+            recall = v["tp"] / max(v["tp"] + v["fn"], 1)
+            f1 = 0.0 if precision + recall == 0 else 2 * precision * recall / (precision + recall)
+            per_span_f1[k] = f1
+            per_token_acc[k] = acc
+        macro_acc = sum(per_token_acc.values()) / len(per_token_acc)
+        macro_f1 = sum(per_span_f1.values()) / len(per_span_f1)
+    return {
+        "per_difficulty_span_f1": per_span_f1,
+        "per_difficulty_token_acc": per_token_acc,
+        "macro_accuracy": macro_acc,
+        "macro_span_f1": macro_f1,
+    }
+
+
+def save_ner_examples(
+    model: torch.nn.Module,
+    loader: DataLoader,
+    device: torch.device,
+    id_to_token: Dict[int, str],
+    id_to_label: Dict[int, str],
+    run_dir: Path,
+    run_id: str,
+    num_examples: int = 20,
+    sample_randomly: bool = True,
+    seed: int | None = None,
+    o_tag_id: int | None = None,
+    confidence_threshold: float = 0.0,
+) -> List[str]:
+    """Save a handful of val predictions as JSON for quick inspection."""
+    model.eval()
+    rng = random.Random(seed)
+    examples = []
+    with torch.no_grad():
+        for tokens, labels, lengths in loader:
+            tokens = tokens.to(device)
+            labels = labels.to(device)
+            lengths = lengths.to(device)
+            logits = model(tokens, lengths)
+            mask = (
+                torch.arange(logits.size(1), device=logits.device).unsqueeze(0)
+                < lengths.unsqueeze(1)
+            )
+            if getattr(model, "use_crf", False) and getattr(model, "crf", None) is not None:
+                preds = model.decode(logits, mask=mask)
+            else:
+                preds = logits.argmax(dim=-1)
+            if confidence_threshold > 0:
+                preds = apply_confidence_threshold(logits, preds, mask, o_tag_id, confidence_threshold)
+            batch_size = tokens.size(0)
+            for b in range(batch_size):
+                length = int(lengths[b].item())
+                tok_ids = tokens[b, :length].tolist()
+                true_ids = labels[b, :length].tolist()
+                pred_ids = preds[b, :length].tolist()
+                examples.append(
+                    {
+                        "tokens": [id_to_token.get(t, str(t)) for t in tok_ids],
+                        "labels": [id_to_label.get(l, str(l)) for l in true_ids],
+                        "preds": [id_to_label.get(p, str(p)) for p in pred_ids],
+                    }
+                )
+    if sample_randomly:
+        rng.shuffle(examples)
+    selected = examples[:num_examples]
+    run_dir.mkdir(parents=True, exist_ok=True)
+    ex_path = run_dir / f"{run_id}_examples_ner.json"
+    with ex_path.open("w", encoding="utf-8") as f:
+        json.dump(selected, f, indent=2)
+    return [str(ex_path)]
+
+
+def save_span_confusion(
+    model: torch.nn.Module,
+    loader: DataLoader,
+    device: torch.device,
+    id_to_label: Dict[int, str],
+    label_pad_id: int,
+    run_dir: Path,
+    run_id: str,
+    o_tag_id: int | None = None,
+    confidence_threshold: float = 0.0,
+    min_span_len: int = 1,
+    max_span_len: int | None = None,
+) -> str:
+    """Compute span-level confusion to highlight over/under-predicted labels."""
+    model.eval()
+    gold_counts: dict[str, int] = defaultdict(int)
+    pred_counts: dict[str, int] = defaultdict(int)
+    correct_counts: dict[str, int] = defaultdict(int)
+    spurious_counts: dict[str, int] = defaultdict(int)
+    missed_counts: dict[str, int] = defaultdict(int)
+    label_confusions: dict[tuple[str, str], int] = defaultdict(int)
+
+    with torch.no_grad():
+        for tokens, labels, lengths in loader:
+            tokens = tokens.to(device)
+            labels = labels.to(device)
+            lengths = lengths.to(device)
+            logits = model(tokens, lengths)
+            mask = labels != label_pad_id
+            if getattr(model, "use_crf", False) and getattr(model, "crf", None) is not None:
+                preds = model.decode(logits, mask=mask)
+            else:
+                preds = logits.argmax(dim=-1)
+            if confidence_threshold > 0:
+                preds = apply_confidence_threshold(logits, preds, mask, o_tag_id, confidence_threshold)
+            for b in range(tokens.size(0)):
+                seq_len = int(lengths[b].item())
+                pred_seq = preds[b, :seq_len]
+                gold_seq = labels[b, :seq_len]
+                pred_spans = _extract_spans_from_ids(
+                    pred_seq,
+                    id_to_label,
+                    label_pad_id,
+                    min_span_len=min_span_len,
+                    max_span_len=max_span_len,
+                )
+                gold_spans = _extract_spans_from_ids(
+                    gold_seq,
+                    id_to_label,
+                    label_pad_id,
+                    min_span_len=min_span_len,
+                    max_span_len=max_span_len,
+                )
+
+                matched = pred_spans & gold_spans
+                for _s, _e, label in gold_spans:
+                    gold_counts[label] += 1
+                for _s, _e, label in pred_spans:
+                    pred_counts[label] += 1
+                for _s, _e, label in matched:
+                    correct_counts[label] += 1
+                for _s, _e, label in pred_spans - matched:
+                    spurious_counts[label] += 1
+                for _s, _e, label in gold_spans - matched:
+                    missed_counts[label] += 1
+
+                gold_lookup = {(s[0], s[1]): s[2] for s in gold_spans}
+                for span in pred_spans:
+                    key = (span[0], span[1])
+                    if key in gold_lookup and gold_lookup[key] != span[2]:
+                        label_confusions[(gold_lookup[key], span[2])] += 1
+
+    def _sorted_dict(d: dict) -> dict:
+        return {k: v for k, v in sorted(d.items(), key=lambda kv: kv[1], reverse=True) if v > 0}
+
+    confusions_sorted = [
+        {"gold": g, "pred": p, "count": c}
+        for (g, p), c in sorted(label_confusions.items(), key=lambda kv: kv[1], reverse=True)
+        if c > 0
+    ]
+    diag = {
+        "gold_counts": _sorted_dict(gold_counts),
+        "pred_counts": _sorted_dict(pred_counts),
+        "correct_counts": _sorted_dict(correct_counts),
+        "spurious_counts": _sorted_dict(spurious_counts),
+        "missed_counts": _sorted_dict(missed_counts),
+        "label_confusions": confusions_sorted,
+    }
+    run_dir.mkdir(parents=True, exist_ok=True)
+    out_path = run_dir / f"{run_id}_span_confusion.json"
+    with out_path.open("w", encoding="utf-8") as f:
+        json.dump(diag, f, indent=2)
+    return str(out_path)
+
+
+def save_results(result: Dict) -> Path:
+    dataset = result.get("dataset", "atis_mini")
+    model = result.get("model", "bilstm_tagger")
+    variant = result.get("variant")
+    curriculum = result.get("curriculum")
+    variant_dir = variant if not curriculum else f"{variant}_{curriculum}"
+    run_id = result.get("run_id")
+    seed = result.get("config", {}).get("training", {}).get("seed")
+    if not run_id:
+        suffix = f"{variant_dir}_ner" if variant_dir else "ner"
+        run_id = make_run_id(seed, suffix=suffix)
+    base_dir = Path("results") / ("curriculum" if curriculum else "")
+    out_dir = base_dir / dataset / model
+    if variant_dir:
+        out_dir = out_dir / str(variant_dir)
+    out_dir.mkdir(parents=True, exist_ok=True)
+    out_path = out_dir / f"{run_id}.json"
+    with open(out_path, "w", encoding="utf-8") as f:
+        json.dump(result, f, indent=2)
+    return out_path
+
+
+def build_dataloaders(
+    train_dataset,
+    val_dataset,
+    config: Dict,
+    pad_id: int,
+    label_pad_id: int,
+    device: torch.device,
+    model: torch.nn.Module | None = None,
+    loss_fn: Callable[[torch.Tensor, torch.Tensor, torch.Tensor], torch.Tensor] | None = None,
+):
+    training_cfg = config.get("training", {})
+    batch_size = auto_adjust_batch_size(training_cfg)
+    if model is not None and loss_fn is not None:
+        batch_size = _tune_batch_size_ner(
+            model=model,
+            dataset=train_dataset,
+            training_cfg=training_cfg,
+            device=device,
+            loss_fn=loss_fn,
+            pad_id=pad_id,
+            label_pad_id=label_pad_id,
+        )
+    num_workers = training_cfg.get("num_workers", 0)
+
+    collate = lambda batch: ner_collate(batch, pad_id, label_pad_id)
+    train_loader = DataLoader(
+        train_dataset,
+        batch_size=batch_size,
+        shuffle=True,
+        num_workers=num_workers,
+        pin_memory=device.type == "cuda",
+        collate_fn=collate,
+    )
+    val_loader = DataLoader(
+        val_dataset,
+        batch_size=batch_size,
+        shuffle=False,
+        num_workers=num_workers,
+        pin_memory=device.type == "cuda",
+        collate_fn=collate,
+    )
+    return train_loader, val_loader
+
+
+def parse_args() -> argparse.Namespace:
+    parser = argparse.ArgumentParser(description="Train BiLSTM tagger on ATIS-mini")
+    parser.add_argument("--config", type=str, required=True, help="Path to YAML config file")
+    parser.add_argument(
+        "--curriculum",
+        type=str,
+        default=None,
+        help="Curriculum scheduler name (uniform, easy_to_hard, hard_to_easy, linucb, thompson, pbt, bohb)",
+    )
+    parser.add_argument(
+        "--curriculum-config",
+        type=str,
+        default=None,
+        help="JSON string or path to curriculum scheduler kwargs",
+    )
+    return parser.parse_args()
+
+
+def resolve_ner_variants(config: Dict) -> List[str]:
+    """Return which variants to train; defaults to clean + noisy. Env override via MAESTRO_VARIANT_OVERRIDE."""
+    env_override = os.environ.get("MAESTRO_VARIANT_OVERRIDE")
+    if env_override:
+        variants = [v.strip() for v in env_override.split(",") if v.strip()]
+        if variants:
+            return variants
+    variants = config.get("experiment", {}).get("variants")
+    if variants:
+        return list(variants)
+    return ["clean", "noisy"]
+
+
+def train_variant(
+    config: Dict, variant: str, curriculum: Optional[str] = None, curriculum_kwargs: Optional[Dict] = None
+) -> Dict:
+    device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+    training_cfg = config.get("training", {})
+    set_seed(training_cfg.get("seed"))
+    ner_conf_threshold = float(training_cfg.get("ner_confidence_threshold", 0.0))
+    o_tag_weight_multiplier = float(training_cfg.get("o_tag_weight_multiplier", 0.3))
+    label_smoothing = float(training_cfg.get("label_smoothing", 0.0))
+    label_smoothing = max(0.0, min(label_smoothing, 0.99))
+    use_focal_loss = bool(training_cfg.get("use_focal_loss", False))
+    focal_gamma = float(training_cfg.get("focal_gamma", 2.0))
+    min_entity_len = max(1, int(training_cfg.get("min_entity_length", 1)))
+    max_entity_len_val = training_cfg.get("max_entity_length")
+    max_entity_len = int(max_entity_len_val) if max_entity_len_val is not None else None
+    dataset_name = config.get("dataset", {}).get("name", "atis_mini")
+    model_name = config.get("model", {}).get("name", "bilstm_tagger")
+    variant_dir = variant if not curriculum else f"{variant}_{curriculum}"
+    suffix = f"{variant_dir}_ner" if variant_dir else "ner"
+    run_id = make_run_id(training_cfg.get("seed"), suffix=suffix)
+    results_root = Path("results") / ("curriculum" if curriculum else "")
+    run_dir = results_root / dataset_name / model_name / variant_dir
+    run_dir.mkdir(parents=True, exist_ok=True)
+
+    label_pad_id = config.get("dataset", {}).get("label_pad_id", -100)
+
+    train_dataset, val_dataset = get_dataset(config, variant=variant)
+    dataset_cfg = config.setdefault("dataset", {})
+    dataset_cfg["vocab_size"] = getattr(train_dataset, "vocab_size", dataset_cfg.get("vocab_size"))
+    dataset_cfg["num_tags"] = getattr(train_dataset, "num_tags", dataset_cfg.get("num_tags"))
+    dataset_cfg["padding_idx"] = getattr(train_dataset, "pad_id", dataset_cfg.get("padding_idx", 0))
+    pad_id = dataset_cfg["padding_idx"]
+
+    o_tag_id = None
+    label_to_id = getattr(train_dataset, "label_to_id", None)
+    if isinstance(label_to_id, dict):
+        o_tag_id = label_to_id.get("O")
+
+    model = get_model(config).to(device)
+    use_crf = getattr(model, "use_crf", False) and getattr(model, "crf", None) is not None
+
+    num_tags = dataset_cfg["num_tags"]
+    class_weights = compute_ner_class_weights(
+        train_dataset,
+        num_tags,
+        o_tag_id,
+        o_tag_weight_multiplier=o_tag_weight_multiplier,
+    ).to(device)
+
+    lr = training_cfg.get("learning_rate", 1e-3)
+    weight_decay = training_cfg.get("weight_decay", 0.0)
+    optimizer_name = training_cfg.get("optimizer", "adam").lower()
+    if optimizer_name == "sgd":
+        optimizer = optim.SGD(model.parameters(), lr=lr, momentum=0.9, weight_decay=weight_decay)
+    elif optimizer_name == "adam":
+        optimizer = optim.Adam(model.parameters(), lr=lr, weight_decay=weight_decay)
+    else:
+        raise ValueError(f"Unsupported optimizer: {optimizer_name}")
+
+    def loss_fn(emissions: torch.Tensor, labels: torch.Tensor, lengths: torch.Tensor) -> torch.Tensor:
+        mask = labels != label_pad_id
+        if use_crf:
+            labels_for_crf = labels.masked_fill(~mask, 0)
+            log_likelihood = model.crf(emissions, labels_for_crf, mask=mask, reduction="token_mean")
+            crf_loss = -log_likelihood
+            if label_smoothing > 0:
+                smoothing_loss = crf_label_smoothing_loss(emissions, labels_for_crf, mask, label_smoothing)
+                return (1 - label_smoothing) * crf_loss + label_smoothing * smoothing_loss
+            return crf_loss
+        if use_focal_loss:
+            return token_focal_loss(
+                emissions,
+                labels,
+                gamma=focal_gamma,
+                weight=class_weights,
+                ignore_index=label_pad_id,
+            )
+        B, T, C = emissions.shape
+        return F.cross_entropy(
+            emissions.view(B * T, C),
+            labels.view(B * T),
+            weight=class_weights,
+            ignore_index=label_pad_id,
+        )
+
+    train_loader, val_loader = build_dataloaders(
+        train_dataset,
+        val_dataset,
+        config=config,
+        pad_id=pad_id,
+        label_pad_id=label_pad_id,
+        device=device,
+        model=model,
+        loss_fn=loss_fn,
+    )
+
+    num_epochs = training_cfg.get("num_epochs", 5)
+    history = []
+    best_span_f1 = 0.0
+    scheduler = None
+    curriculum_history: List[Dict] = []
+    difficulty_names = ["easy", "medium", "hard"]
+    if curriculum and variant != "clean":
+        if getattr(train_dataset, "difficulties", None):
+            seen: List[str] = []
+            for diff in getattr(train_dataset, "difficulties"):
+                name = diff if isinstance(diff, str) else getattr(diff, "value", str(diff))
+                if name not in seen:
+                    seen.append(name)
+            if seen:
+                difficulty_names = seen
+        difficulty_scores_default = {"easy": 0.1, "medium": 0.5, "hard": 0.9}
+        difficulty_scores = {
+            name: difficulty_scores_default.get(name, float(idx + 1)) for idx, name in enumerate(difficulty_names)
+        }
+        scheduler = get_scheduler(
+            name=curriculum,
+            dataset_names=difficulty_names,
+            difficulty_scores=difficulty_scores,
+            total_segments=num_epochs,
+            base_lr=training_cfg.get("learning_rate", 1e-3),
+            **(curriculum_kwargs or {}),
+        )
+        print(f"Using curriculum: {curriculum}")
+
+    prev_segment_metrics: Optional[SegmentMetrics] = None
+    last_difficulty_metrics = None
+
+    for epoch in range(1, num_epochs + 1):
+        print(f"\n=== Epoch {epoch}/{num_epochs} (variant={variant}) ===")
+        if scheduler is not None:
+            weights, new_lr, usage = scheduler.step(prev_segment_metrics)
+            weights_dict = {name: float(w) for name, w in zip(difficulty_names, weights)}
+            for param_group in optimizer.param_groups:
+                param_group["lr"] = new_lr
+            curriculum_history.append(
+                {"epoch": epoch, "weights": weights_dict, "lr": new_lr, "usage": usage}
+            )
+            train_loader_epoch = create_curriculum_dataloader(
+                dataset=train_dataset,
+                batch_size=training_cfg.get("batch_size", 32),
+                weights=weights_dict,
+                shuffle=True,
+                num_workers=training_cfg.get("num_workers", 0),
+                pin_memory=device.type == "cuda",
+                seed=training_cfg.get("seed"),
+                collate_fn=lambda batch: ner_collate(batch, pad_id, label_pad_id),
+            )
+        else:
+            train_loader_epoch = train_loader
+
+        train_stats = run_epoch(
+            model,
+            train_loader_epoch,
+            optimizer,
+            device=device,
+            loss_fn=loss_fn,
+            label_pad_id=label_pad_id,
+            id_to_label=train_dataset.label_to_id_inv,
+            o_tag_id=o_tag_id,
+            confidence_threshold=ner_conf_threshold,
+            min_span_len=min_entity_len,
+            max_span_len=max_entity_len,
+        )
+        val_stats = run_epoch(
+            model,
+            val_loader,
+            optimizer=None,
+            device=device,
+            loss_fn=loss_fn,
+            label_pad_id=label_pad_id,
+            id_to_label=train_dataset.label_to_id_inv,
+            o_tag_id=o_tag_id,
+            confidence_threshold=ner_conf_threshold,
+            min_span_len=min_entity_len,
+            max_span_len=max_entity_len,
+        )
+        best_span_f1 = max(best_span_f1, val_stats["span_f1"])
+
+        if scheduler is not None and getattr(train_dataset, "difficulties", None):
+            difficulty_metrics_epoch = evaluate_ner_by_difficulty(
+                model=model,
+                dataset=train_dataset,
+                device=device,
+                pad_id=pad_id,
+                label_pad_id=label_pad_id,
+                batch_size=training_cfg.get("batch_size", 32),
+                num_workers=training_cfg.get("num_workers", 0),
+                id_to_label=train_dataset.label_to_id_inv,
+                o_tag_id=o_tag_id,
+                confidence_threshold=ner_conf_threshold,
+                min_span_len=min_entity_len,
+                max_span_len=max_entity_len,
+            )
+            last_difficulty_metrics = difficulty_metrics_epoch
+            per_scores = difficulty_metrics_epoch.get("per_difficulty_span_f1") if difficulty_metrics_epoch else {}
+            prev_segment_metrics = SegmentMetrics(
+                per_dataset_score=per_scores or {},
+                macro_score=val_stats["span_f1"],
+                segment_idx=epoch - 1,
+            )
+
+        history.append(
+            {
+                "epoch": epoch,
+                "train_loss": train_stats["loss"],
+                "val_loss": val_stats["loss"],
+                "val_token_acc": val_stats["token_acc"],
+                "val_macro_f1": val_stats.get("macro_f1"),
+                "val_micro_f1": val_stats.get("micro_f1"),
+                "val_span_precision": val_stats["span_precision"],
+                "val_span_recall": val_stats["span_recall"],
+                "val_span_f1": val_stats["span_f1"],
+            }
+        )
+        print(
+            f"train_loss={train_stats['loss']:.4f} "
+            f"val_loss={val_stats['loss']:.4f} "
+            f"val_token_acc={val_stats['token_acc']:.4f} "
+            f"val_span_f1={val_stats['span_f1']:.4f} "
+            f"val_span_p={val_stats['span_precision']:.4f} "
+            f"val_span_r={val_stats['span_recall']:.4f}"
+        )
+
+    id_to_token = {v: k for k, v in train_dataset.token_to_id.items()}
+    id_to_label = train_dataset.label_to_id_inv
+    example_paths = save_ner_examples(
+        model=model,
+        loader=val_loader,
+        device=device,
+        id_to_token=id_to_token,
+        id_to_label=id_to_label,
+        run_dir=run_dir,
+        run_id=run_id,
+        num_examples=training_cfg.get("num_eval_examples", 20),
+        sample_randomly=True,
+        seed=training_cfg.get("seed"),
+        o_tag_id=o_tag_id,
+        confidence_threshold=ner_conf_threshold,
+    )
+    history_plot_path = save_history_plots(history, run_dir, run_id)
+    if history_plot_path is not None:
+        example_paths.append(history_plot_path)
+    confusion_path = save_span_confusion(
+        model=model,
+        loader=val_loader,
+        device=device,
+        id_to_label=id_to_label,
+        label_pad_id=label_pad_id,
+        run_dir=run_dir,
+        run_id=run_id,
+        o_tag_id=o_tag_id,
+        confidence_threshold=ner_conf_threshold,
+        min_span_len=min_entity_len,
+        max_span_len=max_entity_len,
+    )
+    example_paths.append(confusion_path)
+
+    difficulty_metrics = last_difficulty_metrics
+    if difficulty_metrics is None and getattr(train_dataset, "difficulties", None):
+        difficulty_metrics = evaluate_ner_by_difficulty(
+            model=model,
+            dataset=train_dataset,
+            device=device,
+            pad_id=pad_id,
+            label_pad_id=label_pad_id,
+            batch_size=training_cfg.get("batch_size", 32),
+            num_workers=training_cfg.get("num_workers", 0),
+            id_to_label=id_to_label,
+            o_tag_id=o_tag_id,
+            confidence_threshold=ner_conf_threshold,
+            min_span_len=min_entity_len,
+            max_span_len=max_entity_len,
+        )
+
+    result = {
+        "dataset": dataset_name,
+        "model": model_name,
+        "variant": variant,
+        "curriculum": curriculum,
+        "final_val_loss": history[-1]["val_loss"] if history else None,
+        "final_val_token_acc": history[-1]["val_token_acc"] if history else None,
+        "final_val_macro_f1": history[-1].get("val_macro_f1") if history else None,
+        "final_val_micro_f1": history[-1].get("val_micro_f1") if history else None,
+        "final_span_precision": history[-1]["val_span_precision"] if history else None,
+        "final_span_recall": history[-1]["val_span_recall"] if history else None,
+        "final_span_f1": history[-1]["val_span_f1"] if history else None,
+        "history": history,
+        "curriculum_history": curriculum_history if scheduler else None,
+        "config": config,
+        "epochs": num_epochs,
+        "metric_name": "span_f1",
+        "final_metric": history[-1]["val_span_f1"] if history else None,
+        "best_metric": best_span_f1,
+        "run_id": run_id,
+        "example_paths": example_paths,
+        "difficulty_accuracies": difficulty_metrics["per_difficulty_span_f1"] if difficulty_metrics else None,
+        "difficulty_token_acc": difficulty_metrics["per_difficulty_token_acc"] if difficulty_metrics else None,
+        "difficulty_macro_accuracy": difficulty_metrics["macro_accuracy"] if difficulty_metrics else None,
+        "difficulty_macro_span_f1": difficulty_metrics["macro_span_f1"] if difficulty_metrics else None,
+    }
+    out_path = save_results(result)
+    print(f"[{variant}] Saved NER results to {out_path}")
+    return result
+
+
+def main():
+    args = parse_args()
+    config = load_config(args.config)
+    curriculum_kwargs = load_curriculum_kwargs(args.curriculum_config)
+    variants = resolve_ner_variants(config)
+    for variant in variants:
+        if args.curriculum and variant == "clean":
+            print(f"\n=== Skipping clean variant (curriculum set): {variant} ===")
+            continue
+        use_curriculum = args.curriculum is not None and variant != "clean"
+        if use_curriculum:
+            print(f"\n=== Training variant: {variant} with curriculum: {args.curriculum} ===")
+            train_variant(config, variant, curriculum=args.curriculum, curriculum_kwargs=curriculum_kwargs)
+        else:
+            print(f"\n=== Training variant: {variant} ===")
+            train_variant(config, variant)
+
+
+if __name__ == "__main__":
+    main()
+
 ===== maestro/training/curriculum_dataloader.py =====
 """Curriculum-aware data loader that samples by difficulty."""
 
@@ -4180,6 +5813,11 @@ def detection_loss(
             img_metrics["mean_iou"] = float(ious_b.mean().item())
             img_metrics["map50"] = float((ious_b > 0.5).float().mean().item())
         per_image.append(img_metrics)
+        # Keep IoUs for downstream mAP@[.5:.95] approximation
+        if num_obj_b > 0:
+            img_metrics["ious"] = ious_b.detach().cpu()
+        else:
+            img_metrics["ious"] = torch.tensor([])
 
     metrics = {
         "cls_acc": cls_acc,
@@ -4405,7 +6043,7 @@ def evaluate_detection_by_difficulty(
         pin_memory=device.type == "cuda",
         collate_fn=detection_collate,
     )
-    stats = {d.value: {"map50_sum": 0.0, "obj": 0} for d in Difficulty}
+    stats = {d.value: {"map50_sum": 0.0, "map50_95_sum": 0.0, "obj": 0} for d in Difficulty}
     model.eval()
     with torch.no_grad():
         for images, targets, diffs in loader:
@@ -4424,14 +6062,28 @@ def evaluate_detection_by_difficulty(
                 key = diff_label if isinstance(diff_label, str) else getattr(diff_label, "value", str(diff_label))
                 num_obj = int(img_metrics.get("num_obj", 0) or 0)
                 map50 = float(img_metrics.get("map50", 0.0))
+                ious = img_metrics.get("ious")
+                if isinstance(ious, torch.Tensor):
+                    thresholds = torch.arange(0.5, 1.0, 0.05, device=ious.device)
+                    map5095 = float(((ious.unsqueeze(0) > thresholds.unsqueeze(1)).float().mean(dim=1)).mean().item())
+                else:
+                    map5095 = map50
                 weight = max(num_obj, 1)
-                stats.setdefault(key, {"map50_sum": 0.0, "obj": 0})
+                stats.setdefault(key, {"map50_sum": 0.0, "map50_95_sum": 0.0, "obj": 0})
                 stats[key]["map50_sum"] += map50 * weight
+                stats[key]["map50_95_sum"] += map5095 * weight
                 stats[key]["obj"] += weight
     dataset.return_difficulty = original_flag
     per_diff = {k: (v["map50_sum"] / max(v["obj"], 1)) for k, v in stats.items()}
+    per_diff_95 = {k: (v["map50_95_sum"] / max(v["obj"], 1)) for k, v in stats.items()}
     macro = sum(per_diff.values()) / len(per_diff) if per_diff else None
-    return {"per_difficulty": per_diff, "macro_accuracy": macro}
+    macro_95 = sum(per_diff_95.values()) / len(per_diff_95) if per_diff_95 else None
+    return {
+        "per_difficulty": per_diff,
+        "per_difficulty_map5095": per_diff_95,
+        "macro_accuracy": macro,
+        "macro_map5095": macro_95,
+    }
 
 
 def run_epoch(
@@ -6685,216 +8337,6 @@ def main():
                 f"macro={result.get('difficulty_macro_accuracy', 0):.4f}"
             )
         print(f"[{variant}] Saved results to: {out_path}")
-
-
-if __name__ == "__main__":
-    main()
-
-===== scripts/collect_curriculum_results.py =====
-"""Aggregate curriculum learning experiment results."""
-
-from __future__ import annotations
-
-import argparse
-import json
-from pathlib import Path
-from typing import Dict, List, Set
-
-import pandas as pd
-
-
-def _load_json(path: Path) -> Dict:
-    with path.open("r", encoding="utf-8") as f:
-        return json.load(f)
-
-
-def collect_curriculum_results(results_dir: Path) -> pd.DataFrame:
-    """Collect all curriculum experiment results."""
-    rows: List[Dict] = []
-    seen_paths: Set[str] = set()
-    search_paths = [results_dir / "curriculum", results_dir]
-    for search_root in search_paths:
-        if not search_root.exists():
-            continue
-        for path in search_root.rglob("*.json"):
-            resolved_path = str(path.resolve())
-            if resolved_path in seen_paths:
-                continue
-            try:
-                data = _load_json(path)
-            except json.JSONDecodeError:
-                continue
-            if not isinstance(data, dict):
-                continue
-            curriculum = data.get("curriculum")
-            variant = data.get("variant", "")
-            # Also collect standard (no-curriculum) baselines for comparison.
-            if curriculum is None:
-                if variant == "clean":
-                    continue
-                curriculum = "standard"
-            if variant == "clean":
-                continue
-            dataset = data.get("dataset", "")
-            model = data.get("model", "")
-            if not dataset or not model:
-                continue
-            task = "classification"
-            metric_name = data.get("metric_name", "accuracy")
-            if str(dataset).startswith("shapes"):
-                task = "detection"
-                if not metric_name or metric_name == "accuracy":
-                    metric_name = "map50"
-            elif metric_name == "span_f1" or "final_span_f1" in data:
-                task = "ner"
-                if not metric_name or metric_name == "accuracy":
-                    metric_name = "span_f1"
-            elif "final_val_token_acc" in data:
-                task = "ner"
-                if not metric_name or metric_name == "accuracy":
-                    metric_name = "token_acc"
-
-            final_metric = data.get("final_metric")
-            best_metric = data.get("best_metric")
-            if final_metric is None:
-                if metric_name == "map50":
-                    final_metric = data.get("final_map50")
-                elif metric_name == "span_f1":
-                    final_metric = data.get("final_span_f1")
-                elif metric_name == "token_acc":
-                    final_metric = data.get("final_val_token_acc")
-                else:
-                    final_metric = data.get("final_val_accuracy")
-            if best_metric is None:
-                if metric_name == "map50":
-                    best_metric = data.get("best_map50", final_metric)
-                elif metric_name == "span_f1":
-                    best_metric = data.get("best_span_f1", final_metric)
-                elif metric_name == "token_acc":
-                    best_metric = data.get("best_val_token_acc", final_metric)
-                else:
-                    best_metric = data.get("best_val_accuracy", final_metric)
-
-            acc_easy = None
-            acc_medium = None
-            acc_hard = None
-            acc_macro = data.get("difficulty_macro_accuracy")
-            if data.get("difficulty_accuracies"):
-                acc_easy = data["difficulty_accuracies"].get("easy")
-                acc_medium = data["difficulty_accuracies"].get("medium")
-                acc_hard = data["difficulty_accuracies"].get("hard")
-            if metric_name == "span_f1" and data.get("difficulty_macro_span_f1") is not None:
-                acc_macro = data["difficulty_macro_span_f1"]
-            if acc_macro is None and all(x is not None for x in [acc_easy, acc_medium, acc_hard]):
-                acc_macro = (acc_easy + acc_medium + acc_hard) / 3
-
-            num_epochs = data.get("epochs") or len(data.get("history", []))
-
-            if final_metric is None and best_metric is None:
-                continue
-            if final_metric is None:
-                final_metric = best_metric
-            if best_metric is None:
-                best_metric = final_metric
-
-            row = {
-                "dataset": dataset,
-                "model": model,
-                "variant": variant,
-                "curriculum": curriculum,
-                "task": task,
-                "metric_name": metric_name,
-                "final_metric": final_metric,
-                "best_metric": best_metric,
-                "acc_easy": acc_easy,
-                "acc_medium": acc_medium,
-                "acc_hard": acc_hard,
-                "acc_macro": acc_macro,
-                "num_epochs": num_epochs,
-                "path": str(path),
-            }
-            rows.append(row)
-            seen_paths.add(resolved_path)
-    return pd.DataFrame(rows)
-
-
-def main():
-    parser = argparse.ArgumentParser(description="Collect curriculum experiment results.")
-    parser.add_argument(
-        "--quiet",
-        action="store_true",
-        help="If set, only write summary CSV without printing tables.",
-    )
-    args = parser.parse_args()
-
-    results_dir = Path("results")
-    df = collect_curriculum_results(results_dir)
-    if df.empty:
-        if not args.quiet:
-            print("No curriculum experiment results found.")
-            print("Expected results in:")
-            print("  - results/curriculum/<dataset>/<model>/noisy_<curriculum>/")
-            print("  - results/<dataset>/<model>/noisy_<curriculum>/")
-        return
-
-    summary_path = results_dir / "curriculum_summary.csv"
-    df.to_csv(summary_path, index=False)
-
-    if args.quiet:
-        return
-
-    print("\n" + "=" * 80)
-    print("CURRICULUM LEARNING RESULTS SUMMARY")
-    print("=" * 80)
-    summary_cols = [
-        "dataset",
-        "model",
-        "curriculum",
-        "task",
-        "metric_name",
-        "final_metric",
-        "best_metric",
-        "acc_easy",
-        "acc_medium",
-        "acc_hard",
-        "acc_macro",
-    ]
-    print(df[summary_cols].to_string(index=False, float_format=lambda x: f"{x:.4f}"))
-
-    for task in df["task"].unique():
-        task_df = df[df["task"] == task]
-        if task_df.empty:
-            continue
-        print(f"\n{'=' * 80}")
-        print(f"{task.upper()} TASK SUMMARY")
-        print("=" * 80)
-        task_df_valid = task_df.dropna(subset=["acc_macro"])
-        if task_df_valid.empty:
-            continue
-
-        pivot = task_df_valid.pivot_table(
-            index=["dataset", "model"],
-            columns="curriculum",
-            values="acc_macro",
-            aggfunc="mean",
-        )
-        if not pivot.empty:
-            print("\nMacro Accuracy by Curriculum:")
-            print(pivot.to_string(float_format=lambda x: f"{x:.4f}"))
-
-        best_per_config = task_df_valid.loc[
-            task_df_valid.groupby(["dataset", "model"])["acc_macro"].idxmax()
-        ][["dataset", "model", "curriculum", "acc_macro"]]
-        if not best_per_config.empty:
-            print("\nBest Curriculum per Dataset/Model:")
-            print(best_per_config.to_string(index=False, float_format=lambda x: f"{x:.4f}"))
-
-    print(f"\n{'=' * 80}")
-    print(f"Full results saved to: {summary_path}")
-    print(f"Total experiments: {len(df)}")
-    print(f"Datasets: {sorted(df['dataset'].unique())}")
-    print(f"Curriculums: {sorted(df['curriculum'].unique())}")
-    print("=" * 80)
 
 
 if __name__ == "__main__":

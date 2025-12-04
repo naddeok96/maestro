@@ -1,0 +1,45 @@
+{
+  "episode": {
+    "index": 128,
+    "task_type": "classification",
+    "config_path": "configs/experiments/cifar10_small_cnn.yaml",
+    "policy_version": 0,
+    "num_steps": 5,
+    "episode_reward": 0.016299999999999995,
+    "episode_cost": 1603727.0,
+    "duration_sec": 172.8911316394806
+  },
+  "budget": {
+    "budget0": 1639572.0,
+    "spent": 1603727.0,
+    "violation": -35845.0,
+    "remaining": 35845,
+    "jitter_frac": 0.1
+  },
+  "metrics": {
+    "macro_acc": 0.1163,
+    "total_loss": 2.0410948494758725,
+    "mix_entropy": 1.7307753562927246,
+    "barrier_penalty": 7.426909376487285
+  },
+  "action": {
+    "lr": 0.03954591229557991,
+    "usage": 0.5323623418807983,
+    "mix": {
+      "clean": 0.17231766879558563,
+      "affine_gaussian": 0.2572751045227051,
+      "blur_affine": 0.1491771936416626,
+      "color_erasing": 0.2158612161874771,
+      "blur_affine_color": 0.08320615440607071,
+      "all_noise": 0.12216266989707947
+    }
+  },
+  "model": {
+    "num_params": 624330.0,
+    "flops_est": 230167552.0,
+    "skip_density": 0.0
+  },
+  "data": {
+    "num_groups": 6
+  }
+}

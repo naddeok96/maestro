@@ -31,45 +31,94 @@ class AdditiveGaussianNoise:
 
 
 def make_medium_transform(
-    base_transform: transforms.Compose, post_transform: transforms.Compose | None = None
+    base_transform: transforms.Compose,
+    post_transform: transforms.Compose | None = None,
+    *,
+    enable_blur: bool = True,
+    enable_affine: bool = True,
+    enable_color: bool = True,
+    enable_gaussian: bool = False,
+    enable_erasing: bool = False,
+    blur_sigma: tuple[float, float] = (0.1, 1.5),
+    affine_degrees: float = 10,
+    affine_translate: tuple[float, float] = (0.05, 0.05),
+    affine_scale: tuple[float, float] = (0.95, 1.05),
+    color_jitter: tuple[float, float] = (0.15, 0.15),
+    gaussian_std: float = 0.05,
+    erasing_p: float = 0.3,
+    erasing_scale: tuple[float, float] = (0.02, 0.2),
 ) -> transforms.Compose:
     """Compose base transform with medium difficulty corruption.
 
-    Args:
-        base_transform: transform applied before noise (e.g., ToTensor()).
-        post_transform: optional transform applied after noise (e.g., Normalize()).
+    Components can be toggled to build targeted noise recipes while keeping the
+    default behavior identical to the original medium pipeline.
     """
-    noise_transforms = transforms.Compose(
-        [
-            transforms.GaussianBlur(kernel_size=3, sigma=(0.1, 1.5)),
+    noise_parts: list = []
+    if enable_blur:
+        noise_parts.append(transforms.GaussianBlur(kernel_size=3, sigma=blur_sigma))
+    if enable_affine:
+        noise_parts.append(
             transforms.RandomAffine(
-                degrees=10, translate=(0.05, 0.05), scale=(0.95, 1.05)
-            ),
-            transforms.ColorJitter(brightness=0.15, contrast=0.15),
-        ]
-    )
-    parts = [base_transform, noise_transforms]
+                degrees=affine_degrees,
+                translate=affine_translate,
+                scale=affine_scale,
+            )
+        )
+    if enable_color:
+        noise_parts.append(transforms.ColorJitter(brightness=color_jitter[0], contrast=color_jitter[1]))
+    if enable_gaussian:
+        noise_parts.append(AdditiveGaussianNoise(std=gaussian_std))
+    if enable_erasing:
+        noise_parts.append(transforms.RandomErasing(p=erasing_p, scale=erasing_scale))
+
+    parts = [base_transform]
+    if noise_parts:
+        parts.append(transforms.Compose(noise_parts))
     if post_transform is not None:
         parts.append(post_transform)
     return transforms.Compose(parts)
 
 
 def make_hard_transform(
-    base_transform: transforms.Compose, post_transform: transforms.Compose | None = None
+    base_transform: transforms.Compose,
+    post_transform: transforms.Compose | None = None,
+    *,
+    enable_blur: bool = True,
+    enable_affine: bool = True,
+    enable_color: bool = True,
+    enable_gaussian: bool = True,
+    enable_erasing: bool = True,
+    blur_sigma: tuple[float, float] = (0.5, 2.0),
+    affine_degrees: float = 20,
+    affine_translate: tuple[float, float] = (0.1, 0.1),
+    affine_scale: tuple[float, float] = (0.9, 1.1),
+    color_jitter: tuple[float, float] = (0.3, 0.3),
+    gaussian_std: float = 0.1,
+    erasing_p: float = 0.3,
+    erasing_scale: tuple[float, float] = (0.02, 0.2),
 ) -> transforms.Compose:
     """Compose base transform with hard difficulty corruption."""
-    noise_transforms = transforms.Compose(
-        [
-            transforms.GaussianBlur(kernel_size=5, sigma=(0.5, 2.0)),
+    noise_parts: list = []
+    if enable_blur:
+        noise_parts.append(transforms.GaussianBlur(kernel_size=5, sigma=blur_sigma))
+    if enable_affine:
+        noise_parts.append(
             transforms.RandomAffine(
-                degrees=20, translate=(0.1, 0.1), scale=(0.9, 1.1)
-            ),
-            transforms.ColorJitter(brightness=0.3, contrast=0.3),
-            AdditiveGaussianNoise(std=0.1),
-            transforms.RandomErasing(p=0.3, scale=(0.02, 0.2)),
-        ]
-    )
-    parts = [base_transform, noise_transforms]
+                degrees=affine_degrees,
+                translate=affine_translate,
+                scale=affine_scale,
+            )
+        )
+    if enable_color:
+        noise_parts.append(transforms.ColorJitter(brightness=color_jitter[0], contrast=color_jitter[1]))
+    if enable_gaussian:
+        noise_parts.append(AdditiveGaussianNoise(std=gaussian_std))
+    if enable_erasing:
+        noise_parts.append(transforms.RandomErasing(p=erasing_p, scale=erasing_scale))
+
+    parts = [base_transform]
+    if noise_parts:
+        parts.append(transforms.Compose(noise_parts))
     if post_transform is not None:
         parts.append(post_transform)
     return transforms.Compose(parts)

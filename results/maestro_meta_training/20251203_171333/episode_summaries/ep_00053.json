@@ -1,0 +1,44 @@
+{
+  "episode": {
+    "index": 53,
+    "task_type": "classification",
+    "config_path": "configs/experiments/kmnist_small_cnn.yaml",
+    "policy_version": 0,
+    "num_steps": 5,
+    "episode_reward": 0.0,
+    "episode_cost": 1638336.0,
+    "duration_sec": 150.676020860672
+  },
+  "budget": {
+    "budget0": 1658458.0,
+    "spent": 1638336.0,
+    "violation": -20122.0,
+    "remaining": 20122,
+    "jitter_frac": 0.1
+  },
+  "metrics": {
+    "macro_acc": 0.1,
+    "total_loss": 2.3054701594206004,
+    "mix_entropy": 1.5609196424484253,
+    "barrier_penalty": 7.4454198553953495
+  },
+  "action": {
+    "lr": 0.0463523231446743,
+    "usage": 0.6226981282234192,
+    "mix": {
+      "clean": 0.3304987847805023,
+      "blur_gaussian": 0.15004733204841614,
+      "blur_only": 0.16305972635746002,
+      "affine_color": 0.17475593090057373,
+      "all_noise": 0.18163827061653137
+    }
+  },
+  "model": {
+    "num_params": 421642.0,
+    "flops_est": 8482304.0,
+    "skip_density": 0.0
+  },
+  "data": {
+    "num_groups": 5
+  }
+}

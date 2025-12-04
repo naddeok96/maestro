@@ -1,0 +1,42 @@
+{
+  "episode": {
+    "index": 85,
+    "task_type": "detection",
+    "config_path": "configs/experiments/shapes_noisy_tiny_yolo.yaml",
+    "policy_version": 0,
+    "num_steps": 5,
+    "episode_reward": 0.1967821671379023,
+    "episode_cost": 271884.0,
+    "duration_sec": 251.32795214653015
+  },
+  "budget": {
+    "budget0": 280875.0,
+    "spent": 271884.0,
+    "violation": -8991.0,
+    "remaining": 8991,
+    "jitter_frac": 0.1
+  },
+  "metrics": {
+    "macro_acc": 0.1967821671379023,
+    "total_loss": 0.3854157501385987,
+    "mix_entropy": 1.0905014276504517,
+    "barrier_penalty": 7.587904192491639
+  },
+  "action": {
+    "lr": 0.03229057043790817,
+    "usage": 0.6350827217102051,
+    "mix": {
+      "easy": 0.3153739273548126,
+      "hard": 0.3924790322780609,
+      "medium": 0.29214704036712646
+    }
+  },
+  "model": {
+    "num_params": 24328.0,
+    "flops_est": 22478848.0,
+    "skip_density": 0.0
+  },
+  "data": {
+    "num_groups": 3
+  }
+}

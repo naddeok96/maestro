@@ -442,6 +442,11 @@ def detection_loss(
             img_metrics["mean_iou"] = float(ious_b.mean().item())
             img_metrics["map50"] = float((ious_b > 0.5).float().mean().item())
         per_image.append(img_metrics)
+        # Keep IoUs for downstream mAP@[.5:.95] approximation
+        if num_obj_b > 0:
+            img_metrics["ious"] = ious_b.detach().cpu()
+        else:
+            img_metrics["ious"] = torch.tensor([])
 
     metrics = {
         "cls_acc": cls_acc,
@@ -667,7 +672,7 @@ def evaluate_detection_by_difficulty(
         pin_memory=device.type == "cuda",
         collate_fn=detection_collate,
     )
-    stats = {d.value: {"map50_sum": 0.0, "obj": 0} for d in Difficulty}
+    stats = {d.value: {"map50_sum": 0.0, "map50_95_sum": 0.0, "obj": 0} for d in Difficulty}
     model.eval()
     with torch.no_grad():
         for images, targets, diffs in loader:
@@ -686,14 +691,28 @@ def evaluate_detection_by_difficulty(
                 key = diff_label if isinstance(diff_label, str) else getattr(diff_label, "value", str(diff_label))
                 num_obj = int(img_metrics.get("num_obj", 0) or 0)
                 map50 = float(img_metrics.get("map50", 0.0))
+                ious = img_metrics.get("ious")
+                if isinstance(ious, torch.Tensor):
+                    thresholds = torch.arange(0.5, 1.0, 0.05, device=ious.device)
+                    map5095 = float(((ious.unsqueeze(0) > thresholds.unsqueeze(1)).float().mean(dim=1)).mean().item())
+                else:
+                    map5095 = map50
                 weight = max(num_obj, 1)
-                stats.setdefault(key, {"map50_sum": 0.0, "obj": 0})
+                stats.setdefault(key, {"map50_sum": 0.0, "map50_95_sum": 0.0, "obj": 0})
                 stats[key]["map50_sum"] += map50 * weight
+                stats[key]["map50_95_sum"] += map5095 * weight
                 stats[key]["obj"] += weight
     dataset.return_difficulty = original_flag
     per_diff = {k: (v["map50_sum"] / max(v["obj"], 1)) for k, v in stats.items()}
+    per_diff_95 = {k: (v["map50_95_sum"] / max(v["obj"], 1)) for k, v in stats.items()}
     macro = sum(per_diff.values()) / len(per_diff) if per_diff else None
-    return {"per_difficulty": per_diff, "macro_accuracy": macro}
+    macro_95 = sum(per_diff_95.values()) / len(per_diff_95) if per_diff_95 else None
+    return {
+        "per_difficulty": per_diff,
+        "per_difficulty_map5095": per_diff_95,
+        "macro_accuracy": macro,
+        "macro_map5095": macro_95,
+    }
 
 
 def run_epoch(

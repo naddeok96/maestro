@@ -1,0 +1,218 @@
+=== Starting MAESTRO meta-training ===
+GPUs: 0 1 2 3 4 5
+Classification configs: 4
+Detection configs: 1
+NER configs: 1
+Workers per GPU: 4
+Budget jitter frac: 0.10
+
+[main] logging to results/maestro_meta_training/20251203_171333
+[main] launching 24 worker(s) (workers_per_gpu=4); requested GPUs: [0, 1, 2, 3, 4, 5]
+[main] worker 0 -> logical cuda:0 (requested 0)
+[main] worker 1 -> logical cuda:1 (requested 1)
+[main] worker 2 -> logical cuda:2 (requested 2)
+[main] worker 3 -> logical cuda:3 (requested 3)
+[main] worker 4 -> logical cuda:4 (requested 4)
+[main] worker 5 -> logical cuda:5 (requested 5)
+[main] worker 6 -> logical cuda:0 (requested 0)
+[main] worker 7 -> logical cuda:1 (requested 1)
+[main] worker 8 -> logical cuda:2 (requested 2)
+[main] worker 9 -> logical cuda:3 (requested 3)
+[main] worker 10 -> logical cuda:4 (requested 4)
+[main] worker 11 -> logical cuda:5 (requested 5)
+[main] worker 12 -> logical cuda:0 (requested 0)
+[main] worker 13 -> logical cuda:1 (requested 1)
+[main] worker 14 -> logical cuda:2 (requested 2)
+[main] worker 15 -> logical cuda:3 (requested 3)
+[main] worker 16 -> logical cuda:4 (requested 4)
+[main] worker 17 -> logical cuda:5 (requested 5)
+[main] worker 18 -> logical cuda:0 (requested 0)
+[main] worker 19 -> logical cuda:1 (requested 1)
+[main] worker 20 -> logical cuda:2 (requested 2)
+[main] worker 21 -> logical cuda:3 (requested 3)
+[main] worker 22 -> logical cuda:4 (requested 4)
+[main] worker 23 -> logical cuda:5 (requested 5)
+[worker 0] using device cuda:0 (requested 0)
+[worker 9] using device cuda:3 (requested 3)
+[worker 4] using device cuda:4 (requested 4)
+[worker 15] using device cuda:3 (requested 3)
+[worker 3] using device cuda:3 (requested 3)
+[worker 1] using device cuda:1 (requested 1)
+[worker 2] using device cuda:2 (requested 2)
+[worker 5] using device cuda:5 (requested 5)
+[worker 17] using device cuda:5 (requested 5)
+[worker 8] using device cuda:2 (requested 2)
+[worker 7] using device cuda:1 (requested 1)
+[worker 18] using device cuda:0 (requested 0)
+[worker 22] using device cuda:4 (requested 4)
+[worker 20] using device cuda:2 (requested 2)
+[worker 21] using device cuda:3 (requested 3)
+[worker 14] using device cuda:2 (requested 2)
+[worker 12] using device cuda:0 (requested 0)
+[worker 19] using device cuda:1 (requested 1)
+[worker 11] using device cuda:5 (requested 5)
+[worker 16] using device cuda:4 (requested 4)
+[worker 10] using device cuda:4 (requested 4)
+[worker 6] using device cuda:0 (requested 0)
+[worker 13] using device cuda:1 (requested 1)
+[worker 23] using device cuda:5 (requested 5)
+[debug] episode ner N=3
+[debug] episode ner N=3
+[debug] episode ner N=3
+[debug] episode ner N=3
+[debug] episode ner N=3
+[debug] episode ner N=3
+[debug] episode ner N=3
+[debug] episode ner N=3
+[debug] episode detection N=3
+[debug] episode classification N=3
+[debug] episode classification N=4
+[debug] episode classification N=3
+[debug] episode classification N=3
+[debug] episode classification N=3
+[debug] episode detection N=3
+[debug] episode classification N=3
+[debug] episode classification N=6
+[debug] episode classification N=4
+[debug] episode classification N=5
+[debug] episode classification N=3
+[debug] episode classification N=5
+[debug] episode classification N=6
+[debug] episode classification N=4
+[debug] episode classification N=5
+[debug] episode classification N=5
+[debug] episode classification N=6
+[debug] episode classification N=6
+[debug] episode ner N=3
+[debug] episode classification N=4
+[debug] episode classification N=5
+[debug] episode classification N=3
+[debug] episode classification N=6
+[debug] episode classification N=5
+[debug] episode classification N=4
+[debug] episode classification N=5
+[debug] episode classification N=5
+[debug] episode classification N=5
+[debug] episode ner N=3
+[debug] episode detection N=3
+[debug] episode ner N=3
+[debug] episode detection N=3
+[debug] episode classification N=3
+[debug] episode classification N=3
+[debug] episode classification N=3
+[debug] episode classification N=4
+[debug] episode ner N=3
+[debug] episode classification N=4
+[debug] episode classification N=3
+[debug] episode ner N=3
+[debug] episode detection N=3
+[debug] episode ner N=3
+[debug] episode classification N=5
+[debug] episode classification N=3
+[debug] episode ner N=3
+[debug] episode detection N=3
+[debug] episode detection N=3
+[debug] episode classification N=4
+[debug] episode ner N=3
+[debug] episode classification N=5
+[debug] episode ner N=3
+[debug] episode classification N=6
+[debug] episode detection N=3
+[debug] episode classification N=6
+[debug] episode classification N=3
+[debug] episode classification N=5
+[debug] episode classification N=3
+[debug] episode detection N=3
+[debug] episode classification N=5
+[debug] episode classification N=5
+[debug] episode classification N=6
+[debug] episode classification N=6
+[debug] episode classification N=3
+[debug] episode detection N=3
+[debug] episode classification N=3
+[debug] episode classification N=4
+[debug] episode classification N=3
+[debug] episode detection N=3
+[debug] episode classification N=4
+[debug] episode detection N=3
+[debug] episode classification N=5
+[debug] episode detection N=3
+[debug] episode ner N=3
+[debug] episode classification N=5
+[debug] episode classification N=4
+[debug] episode classification N=5
+[debug] episode classification N=6
+[debug] episode classification N=3
+[debug] episode ner N=3
+[debug] episode ner N=3
+[debug] episode classification N=6
+[debug] episode classification N=4
+[debug] episode classification N=5
+[debug] episode ner N=3
+[debug] episode classification N=6
+[debug] episode classification N=5
+[debug] episode classification N=6
+[debug] episode classification N=5
+[debug] episode classification N=3
+[debug] episode ner N=3
+[debug] episode classification N=6
+[debug] episode classification N=5
+[debug] episode ner N=3
+[debug] episode classification N=4
+[debug] episode ner N=3
+[debug] episode classification N=4
+[debug] episode classification N=3
+[debug] episode ner N=3
+[debug] episode classification N=5
+[debug] episode ner N=3
+[debug] episode classification N=3
+[debug] episode ner N=3
+[debug] episode classification N=5
+[debug] episode classification N=4
+[debug] episode detection N=3
+[debug] episode ner N=3
+[debug] episode ner N=3
+[debug] episode classification N=3
+[debug] episode ner N=3
+[debug] episode ner N=3
+[debug] episode detection N=3
+[debug] episode classification N=5
+[debug] episode classification N=4
+[debug] episode classification N=5
+[debug] episode detection N=3
+[debug] episode classification N=6
+[debug] episode ner N=3
+[debug] episode detection N=3
+[debug] episode detection N=3
+[debug] episode classification N=4
+[debug] episode classification N=5
+[debug] episode detection N=3
+[debug] episode ner N=3
+[debug] episode detection N=3
+[debug] episode classification N=5
+[debug] episode classification N=5
+[debug] episode classification N=6
+[debug] episode classification N=6
+[debug] episode classification N=5
+[debug] episode ner N=3
+[debug] episode detection N=3
+[debug] episode classification N=4
+[debug] episode classification N=3
+[debug] episode classification N=4
+[debug] episode classification N=4
+[debug] episode ner N=3
+[debug] episode classification N=5
+[debug] episode detection N=3
+[debug] episode detection N=3
+[debug] episode ner N=3
+[debug] episode detection N=3
+[debug] episode classification N=6
+[debug] episode classification N=6
+[debug] episode classification N=3
+[debug] episode ner N=3
+[debug] episode classification N=6
+[debug] episode detection N=3
+[debug] episode classification N=4
+[1;34mwandb[0m: 
+[1;34mwandb[0m: 🚀 View run [33m20251203_171333[0m at: [34m[0m
+[1;34mwandb[0m: Find logs at: [1;35mwandb/run-20251203_171340-pegk6eql/logs[0m

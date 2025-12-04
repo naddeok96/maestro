@@ -1,0 +1,42 @@
+{
+  "episode": {
+    "index": 89,
+    "task_type": "ner",
+    "config_path": "configs/experiments/atis_mini_bilstm.yaml",
+    "policy_version": 0,
+    "num_steps": 5,
+    "episode_reward": 0.0,
+    "episode_cost": 65742.0,
+    "duration_sec": 128.91024470329285
+  },
+  "budget": {
+    "budget0": 67344.0,
+    "spent": 65742.0,
+    "violation": -1602.0,
+    "remaining": 1602,
+    "jitter_frac": 0.1
+  },
+  "metrics": {
+    "macro_acc": 0.0,
+    "total_loss": 1.19910969605317,
+    "mix_entropy": 1.0515038967132568,
+    "barrier_penalty": 7.423499884111166
+  },
+  "action": {
+    "lr": 0.04528895765542984,
+    "usage": 0.5947907567024231,
+    "mix": {
+      "easy": 0.43891414999961853,
+      "hard": 0.20063818991184235,
+      "medium": 0.3604476749897003
+    }
+  },
+  "model": {
+    "num_params": 4420360.0,
+    "flops_est": 103424.0,
+    "skip_density": 0.0
+  },
+  "data": {
+    "num_groups": 3
+  }
+}
