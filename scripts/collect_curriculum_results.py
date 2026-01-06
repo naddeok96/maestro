@@ -104,6 +104,10 @@ def collect_curriculum_results(results_dir: Path) -> pd.DataFrame:
             if best_metric is None:
                 best_metric = final_metric
 
+            seed = data.get("seed")
+            if seed is None:
+                seed = data.get("config", {}).get("training", {}).get("seed")
+
             row = {
                 "dataset": dataset,
                 "model": model,
@@ -118,6 +122,7 @@ def collect_curriculum_results(results_dir: Path) -> pd.DataFrame:
                 "acc_hard": acc_hard,
                 "acc_macro": acc_macro,
                 "num_epochs": num_epochs,
+                "seed": seed,
                 "path": str(path),
             }
             rows.append(row)
@@ -132,9 +137,21 @@ def main():
         action="store_true",
         help="If set, only write summary CSV without printing tables.",
     )
+    parser.add_argument(
+        "--results-dir",
+        type=str,
+        default="results",
+        help="Root directory containing curriculum results.",
+    )
+    parser.add_argument(
+        "--output-csv",
+        type=str,
+        default=None,
+        help="Optional path for the summary CSV.",
+    )
     args = parser.parse_args()
 
-    results_dir = Path("results")
+    results_dir = Path(args.results_dir)
     df = collect_curriculum_results(results_dir)
     if df.empty:
         if not args.quiet:
@@ -144,7 +161,7 @@ def main():
             print("  - results/<dataset>/<model>/noisy_<curriculum>/")
         return
 
-    summary_path = results_dir / "curriculum_summary.csv"
+    summary_path = Path(args.output_csv) if args.output_csv else results_dir / "curriculum_summary.csv"
     df.to_csv(summary_path, index=False)
 
     if args.quiet:

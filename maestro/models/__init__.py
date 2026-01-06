@@ -21,7 +21,10 @@ def get_model(config):
         return MediumCNN(num_classes=num_classes, in_channels=in_channels, dropout=dropout)
     elif name == "tiny_yolo":
         num_classes = dataset_cfg.get("num_classes", 3)
-        return TinyYoloDetector(num_classes=num_classes)
+        model_cfg = config.get("model", {})
+        width_mult = model_cfg.get("width_mult", 1.0)
+        extra_block = model_cfg.get("extra_block", False)
+        return TinyYoloDetector(num_classes=num_classes, width_mult=width_mult, extra_block=extra_block)
     elif name == "bilstm_tagger":
         vocab_size = dataset_cfg.get("vocab_size")
         num_tags = dataset_cfg.get("num_tags")

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import math
 import random
+import functools
 from dataclasses import dataclass
 from typing import Dict, List, Tuple
 
@@ -30,6 +31,31 @@ from maestro.training.train_ner import (
 )
 
 
+def _worker_init(tag: str, worker_id: int) -> None:
+    """Top-level worker init to keep DataLoader picklable under spawn."""
+    try:
+        import faulthandler
+        import os
+        import signal
+
+        faulthandler.enable()
+        pid = os.getpid()
+        print(f"[dataloader:{tag}] worker {worker_id} pid={pid} started", flush=True)
+
+        def _log_signal(sig, frame):
+            print(f"[dataloader:{tag}] worker {worker_id} pid={pid} got signal {sig}", flush=True)
+            faulthandler.dump_traceback(file=None, all_threads=True)
+            raise SystemExit
+
+        for sig in (signal.SIGTERM, signal.SIGABRT):
+            try:
+                signal.signal(sig, _log_signal)
+            except Exception:
+                pass
+    except Exception:
+        pass
+
+
 @dataclass
 class StudentEnvConfig:
     task_type: str  # "classification" | "detection" | "ner"
@@ -39,6 +65,10 @@ class StudentEnvConfig:
     budget_multiplier: float
     seed: int
     budget_jitter_frac: float = 0.1
+    classification_groups: str = "noise_configs"  # "noise_configs" | "difficulty"
+    ner_metric: str = "token_acc"  # "token_acc" | "span_f1"
+    budget_mode: str = "remaining"  # "remaining" | "per_segment"
+    shuffle_groups: bool = False
 
 
 # Cached noise recipes for dynamically generated curriculum groups.
@@ -305,6 +335,37 @@ class StudentEnv:
 
         self.training_cfg = self.config.get("training", {})
         self.dataset_cfg = self.config.get("dataset", {})
+        self.model_cfg = self.config.get("model", {})
+
+        # Per-episode jitter: slightly vary tiny YOLO width/depth so g_model is not constant.
+        if self.cfg.task_type == "detection" and (self.model_cfg.get("name") == "tiny_yolo"):
+            width_base = float(self.model_cfg.get("width_mult", 1.0))
+            width_jitter = self.rng.uniform(0.9, 1.1)
+            self.model_cfg["width_mult"] = max(0.5, width_base * width_jitter)
+            extra_flag = bool(self.model_cfg.get("extra_block", False))
+            self.model_cfg["extra_block"] = extra_flag or (self.rng.random() < 0.3)
+            self.config["model"] = self.model_cfg
+
+        # Per-episode jitter: perturb difficulty ratios so group sizes change (affects g_data).
+        if self.cfg.task_type == "detection":
+            noise_cfg = dict(self.config.get("noise", {}))
+            easy = float(noise_cfg.get("easy_frac", 0.6))
+            med = float(noise_cfg.get("medium_frac", 0.25))
+            hard = float(noise_cfg.get("hard_frac", 0.15))
+            jitter = 0.05
+            easy += self.rng.uniform(-jitter, jitter)
+            med += self.rng.uniform(-jitter, jitter)
+            hard += self.rng.uniform(-jitter, jitter)
+            min_floor = 0.05
+            easy = max(min_floor, easy)
+            med = max(min_floor, med)
+            hard = max(min_floor, hard)
+            total = easy + med + hard
+            easy /= total
+            med /= total
+            hard /= total
+            noise_cfg.update({"easy_frac": easy, "medium_frac": med, "hard_frac": hard})
+            self.config["noise"] = noise_cfg
 
         # For meta-training use noisy variants to match curriculum baselines.
         variant = "noisy"
@@ -363,6 +424,7 @@ class StudentEnv:
             )
             val_collate = train_collate
 
+        # Add worker_init_fn that enables faulthandler and logs signals for debugging worker deaths.
         self._base_train_loader = DataLoader(
             self.train_dataset,
             batch_size=self.batch_size,
@@ -370,6 +432,7 @@ class StudentEnv:
             num_workers=self.num_workers,
             pin_memory=self.device.type == "cuda",
             collate_fn=train_collate,
+            worker_init_fn=self._dataloader_worker_init("base_train"),
         )
         self._val_loader = DataLoader(
             self.val_dataset,
@@ -378,6 +441,7 @@ class StudentEnv:
             num_workers=self.num_workers,
             pin_memory=self.device.type == "cuda",
             collate_fn=val_collate,
+            worker_init_fn=self._dataloader_worker_init("val"),
         )
 
         # Budget: B0 = multiplier * num_epochs * |train|
@@ -389,7 +453,10 @@ class StudentEnv:
         self.budget_jitter_frac = max(0.0, float(self.cfg.budget_jitter_frac))
         self.ema_beta = float(self.training_cfg.get("ema_beta", 0.9))
         self.mix_entropy_coef = float(self.training_cfg.get("mix_entropy_coef", 0.01))
-        self.action_barrier_coef = float(self.training_cfg.get("action_barrier_coef", 1e-4))
+        self.action_barrier_coef = float(self.training_cfg.get("action_barrier_coef", 0.0))
+        self.usage_extreme_bonus = float(self.training_cfg.get("usage_extreme_bonus", 0.05))
+        self.action_eta_min = float(self.training_cfg.get("action_eta_min", 5e-6))
+        self.action_eta_max = float(self.training_cfg.get("action_eta_max", 2e-1))
 
         # Book-keeping for grouped state
         self.step_idx = 0
@@ -586,11 +653,11 @@ class StudentEnv:
     def _action_barrier(self, usage: float, lr_value: float) -> float:
         """Simple barrier to discourage boundary hugging for usage/LR."""
         eps = 1e-6
-        lr_min, lr_max = 1e-5, 1e-1
+        lr_min, lr_max = self.action_eta_min, self.action_eta_max
         penalty = 0.0
         penalty += -math.log(max(eps, usage)) - math.log(max(eps, 1.0 - usage))
         penalty += -math.log(max(eps, lr_value - lr_min)) - math.log(max(eps, lr_max - lr_value))
-        return penalty
+        return self.action_barrier_coef * penalty
 
     def _reset_budget(self) -> None:
         """
@@ -622,6 +689,12 @@ class StudentEnv:
             return 1 if has_params else 0
         child_depths = [self._longest_param_path(ch) for ch in children]
         return (1 if has_params else 0) + (max(child_depths) if child_depths else 0)
+
+    def _dataloader_worker_init(self, tag: str):
+        """
+        Build a picklable worker_init_fn for DataLoader workers.
+        """
+        return functools.partial(_worker_init, tag)
 
     def _estimate_flops(self) -> float:
         """
@@ -690,22 +763,11 @@ class StudentEnv:
         widths = [p.numel() for _, p in self.model.named_parameters() if p.ndim > 1] or [num_params]
         widths_sorted = sorted(widths)
         median_width = widths_sorted[len(widths_sorted) // 2]
-        # Use module names and module classes to infer shortcut density rather than parameter-name only.
-        residual_like = {"residual", "skip", "shortcut", "downsample"}
-        skip_hits = 0
-        param_layer_count = 0
-        for name, module in self.model.named_modules():
-            if any(tag in name.lower() for tag in residual_like):
-                skip_hits += 1
-            if any(p.requires_grad for p in module.parameters(recurse=False)):
-                param_layer_count += 1
-        skip_density = float(skip_hits) / max(1.0, float(param_layer_count))
         flops_est = self._estimate_flops()
         self._model_stats = {
             "num_params": float(num_params),
             "longest_depth": float(longest_depth),
             "median_width": float(median_width),
-            "skip_density": float(skip_density),
             "flops_est": float(flops_est),
         }
 
@@ -719,7 +781,6 @@ class StudentEnv:
         flops = stats.get("flops_est", 2.0 * num_params)
         depth = stats.get("longest_depth", 1.0)
         median_width = stats.get("median_width", num_params)
-        skip_density = stats.get("skip_density", 0.0)
         # Sparsity via robust threshold (small-magnitude mass around median/IQR)
         with torch.no_grad():
             weights = torch.cat([p.detach().view(-1) for p in self.model.parameters() if p.requires_grad])
@@ -740,7 +801,6 @@ class StudentEnv:
             float(depth),
             math.log(max(1.0, median_width)),
             float(sparsity),
-            float(skip_density),
         ]
         return torch.tensor(feats, device=self.device, dtype=torch.float32)
 
@@ -1182,8 +1242,12 @@ class StudentEnv:
         self.grad_norm_history = []
         self.nll_history_per_group = {}
 
-        # Build per-episode datasets/groups for classification; fall back to legacy grouping otherwise.
-        if self.cfg.task_type == "classification" and self.base_train_dataset is not None:
+        # Build per-episode datasets/groups for classification (unless explicitly using difficulty groups).
+        if (
+            self.cfg.task_type == "classification"
+            and self.base_train_dataset is not None
+            and self.cfg.classification_groups == "noise_configs"
+        ):
             episode_rng = random.Random(self.episode_seed)
             num_groups = episode_rng.randint(3, 6)
             configs = self._sample_noise_configs(num_groups, episode_rng)
@@ -1207,6 +1271,9 @@ class StudentEnv:
             self.group_names, self.index_groups = self._build_groups()
             self._group_dataset_map = {name: self.train_datasets[0] for name in self.group_names}
 
+        if self.cfg.shuffle_groups:
+            self._shuffle_groups_invariant()
+
         self.per_group_scores = {g: 0.0 for g in self.group_names}
         self.probe_indices_by_group = self._build_probe_indices()
 
@@ -1222,7 +1289,10 @@ class StudentEnv:
         eta_t: torch.Tensor,
         u_t: torch.Tensor,
     ) -> Tuple[torch.Tensor, torch.Tensor, List[torch.Tensor], float, float, bool, Dict]:
-        base_budget = self.remaining_budget
+        if self.cfg.budget_mode == "per_segment":
+            base_budget = max(1, int(round(float(self.budget0) / max(1, self.horizon))))
+        else:
+            base_budget = self.remaining_budget
         m_t = max(1, int(round(float(u_t.item()) * float(base_budget)))) if base_budget > 0 else 0
         m_t = min(m_t, self.remaining_budget)
         self.remaining_budget -= m_t
@@ -1246,7 +1316,6 @@ class StudentEnv:
                 "num_groups": len(self.group_names),
                 "model_num_params": stats.get("num_params"),
                 "model_flops_est": stats.get("flops_est"),
-                "model_skip_density": stats.get("skip_density"),
                 "num_epochs": self.num_epochs,
                 "batch_size": self.batch_size,
                 "learning_rate": self.lr_init,
@@ -1254,6 +1323,10 @@ class StudentEnv:
                 "ema_beta": self.ema_beta,
                 "mix_entropy_coef": self.mix_entropy_coef,
                 "action_barrier_coef": self.action_barrier_coef,
+                "action_eta_min": self.action_eta_min,
+                "action_eta_max": self.action_eta_max,
+                "per_group_scores": {k: float(v) for k, v in self.per_group_scores.items()},
+                "group_names": list(self.group_names),
                 "dataset_vocab_size": self.dataset_cfg.get("vocab_size"),
                 "dataset_num_tags": self.dataset_cfg.get("num_tags"),
             }
@@ -1294,6 +1367,7 @@ class StudentEnv:
                 num_workers=self.num_workers,
                 pin_memory=self.device.type == "cuda",
                 collate_fn=self._collate_for_task(),
+                worker_init_fn=self._dataloader_worker_init("segment"),
             )
         else:
             active_dataset = self.train_datasets[0] if self.train_datasets else self.train_dataset
@@ -1313,6 +1387,7 @@ class StudentEnv:
                 num_workers=self.num_workers,
                 pin_memory=self.device.type == "cuda",
                 collate_fn=self._collate_for_task(),
+                worker_init_fn=self._dataloader_worker_init("segment"),
             )
 
         self.model.train()
@@ -1412,6 +1487,8 @@ class StudentEnv:
         mix_entropy = -(w_vec * (w_vec + 1e-8).log()).sum()
         barrier_pen = self._action_barrier(float(u_t.item()), lr_value)
         reward = float(macro_after - macro_before)
+        usage_bonus = self.usage_extreme_bonus * abs(float(u_t.item()) - 0.5)
+        reward += usage_bonus
         cost = float(m_t)
 
         g_model = self._compute_g_model()
@@ -1427,10 +1504,12 @@ class StudentEnv:
             "total_loss": self.last_seg_train_loss,
             "mix": weights_dict,
             "lr": lr_value,
-                "usage": float(u_t.item()),
-                "mix_entropy": float(mix_entropy.item()),
-                "barrier_penalty": float(barrier_pen),
-            }
+            "usage": float(u_t.item()),
+            "mix_entropy": float(mix_entropy.item()),
+            "barrier_penalty": float(barrier_pen),
+            "usage_bonus": float(usage_bonus),
+            "per_group_scores": {k: float(v) for k, v in self.per_group_scores.items()},
+        }
         if self._model_stats is None:
             self._precompute_model_stats()
         stats = self._model_stats or {}
@@ -1439,7 +1518,6 @@ class StudentEnv:
                 "num_groups": len(self.group_names),
                 "model_num_params": stats.get("num_params"),
                 "model_flops_est": stats.get("flops_est"),
-                "model_skip_density": stats.get("skip_density"),
                 "num_epochs": self.num_epochs,
                 "batch_size": self.batch_size,
                 "learning_rate": self.lr_init,
@@ -1447,6 +1525,9 @@ class StudentEnv:
                 "ema_beta": self.ema_beta,
                 "mix_entropy_coef": self.mix_entropy_coef,
                 "action_barrier_coef": self.action_barrier_coef,
+                "action_eta_min": self.action_eta_min,
+                "action_eta_max": self.action_eta_max,
+                "group_names": list(self.group_names),
                 "dataset_vocab_size": self.dataset_cfg.get("vocab_size"),
                 "dataset_num_tags": self.dataset_cfg.get("num_tags"),
             }
@@ -1500,9 +1581,10 @@ class StudentEnv:
                         g: float(per_diff_95.get(g, per_diff.get(g, 0.0))) for g in self.group_names
                     }
                     self.per_group_scores = merged
-                    macro = diff_metrics.get("macro_map5095")
-                    if macro is None:
-                        macro = diff_metrics.get("macro_accuracy", 0.0)
+                    # Prefer map@0.5 (macro_accuracy) to match baseline curriculum runs; fall back to mAP@0.5:0.95.
+                    macro_map50 = diff_metrics.get("macro_accuracy")
+                    macro_map95 = diff_metrics.get("macro_map5095")
+                    macro = macro_map50 if macro_map50 is not None else macro_map95
                     self.current_macro = float(macro if macro is not None else 0.0)
                 else:
                     self.per_group_scores = {g: 0.0 for g in self.group_names}
@@ -1524,9 +1606,13 @@ class StudentEnv:
                     max_span_len=self.training_cfg.get("max_entity_length"),
                 )
                 if diff_metrics is not None:
-                    per_diff = diff_metrics.get("per_difficulty_token_acc", {})
+                    if self.cfg.ner_metric == "span_f1":
+                        per_diff = diff_metrics.get("per_difficulty_span_f1", {})
+                        self.current_macro = float(diff_metrics.get("macro_span_f1", 0.0) or 0.0)
+                    else:
+                        per_diff = diff_metrics.get("per_difficulty_token_acc", {})
+                        self.current_macro = float(diff_metrics.get("macro_accuracy", 0.0) or 0.0)
                     self.per_group_scores = {k: float(v) for k, v in per_diff.items()}
-                    self.current_macro = float(diff_metrics.get("macro_accuracy", 0.0))
                 else:
                     self.per_group_scores = {g: 0.0 for g in self.group_names}
                 val_loss_current = self._compute_val_loss()

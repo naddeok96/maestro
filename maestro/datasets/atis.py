@@ -229,8 +229,6 @@ def get_atis_dataset(config: Dict, variant: str | None = None) -> Tuple[AtisMini
     train_path = data_dir / train_file
     val_path = data_dir / val_file
 
-    maybe_prepare_atis_mini(data_dir, train_file=train_file, val_file=val_file)
-
     train_dataset = AtisMiniDataset(train_path, build_vocab=True)
     val_dataset = AtisMiniDataset(
         val_path,
@@ -244,11 +242,29 @@ def get_atis_dataset(config: Dict, variant: str | None = None) -> Tuple[AtisMini
         return train_dataset, val_dataset
     if selected_variant == "noisy":
         noise_cfg = config.get("noise", {})
+        base_seed = config.get("training", {}).get("seed")
         train_dataset = NoisyAtisDataset(
             base_dataset=train_dataset,
             token_dropout_prob=noise_cfg.get("token_dropout_prob", 0.1),
             label_flip_prob=noise_cfg.get("label_flip_prob", 0.05),
-            seed=config.get("training", {}).get("seed"),
+            seed=base_seed,
+            easy_frac=noise_cfg.get("easy_frac", 0.7),
+            medium_frac=noise_cfg.get("medium_frac", 0.2),
+            hard_frac=noise_cfg.get("hard_frac", 0.1),
+            easy_token_dropout_prob=noise_cfg.get("token_dropout_prob_easy"),
+            medium_token_dropout_prob=noise_cfg.get("token_dropout_prob_medium"),
+            hard_token_dropout_prob=noise_cfg.get("token_dropout_prob_hard"),
+            easy_label_flip_prob=noise_cfg.get("label_flip_prob_easy"),
+            medium_label_flip_prob=noise_cfg.get("label_flip_prob_medium"),
+            hard_label_flip_prob=noise_cfg.get("label_flip_prob_hard"),
+            enable_difficulties=noise_cfg.get("enable_difficulties", True),
+        )
+        # Mirror train noise on validation so NER has difficulty labels for macro metrics.
+        val_dataset = NoisyAtisDataset(
+            base_dataset=val_dataset,
+            token_dropout_prob=noise_cfg.get("token_dropout_prob", 0.1),
+            label_flip_prob=noise_cfg.get("label_flip_prob", 0.05),
+            seed=(base_seed + 1337) if base_seed is not None else None,
             easy_frac=noise_cfg.get("easy_frac", 0.7),
             medium_frac=noise_cfg.get("medium_frac", 0.2),
             hard_frac=noise_cfg.get("hard_frac", 0.1),

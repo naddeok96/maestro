@@ -45,3 +45,4 @@ class Trajectory:
     episode_cost: float
     budget0: float | None = None
     policy_version: int | None = None
+    episode_index: int | None = None

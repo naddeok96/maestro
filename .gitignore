@@ -218,3 +218,6 @@ data/
 *.pt
 combine_train_baselines.py
 combined_train_baselines.md
+curriculum_results/
+results/maestro_meta_training/20251222_105739/
+stable_ner_only_results/

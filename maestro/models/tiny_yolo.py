@@ -10,24 +10,39 @@ from torchvision.ops import nms
 class TinyYoloDetector(nn.Module):
     """Very small detector with a single anchor per grid cell."""
 
-    def __init__(self, num_classes: int = 3):
+    def __init__(self, num_classes: int = 3, *, width_mult: float = 1.0, extra_block: bool = False):
         super().__init__()
         self.num_classes = num_classes
-        self.backbone = nn.Sequential(
-            nn.Conv2d(3, 16, kernel_size=3, padding=1),
-            nn.BatchNorm2d(16),
-            nn.ReLU(inplace=True),
-            nn.MaxPool2d(2),
-            nn.Conv2d(16, 32, kernel_size=3, padding=1),
-            nn.BatchNorm2d(32),
-            nn.ReLU(inplace=True),
-            nn.MaxPool2d(2),
-            nn.Conv2d(32, 64, kernel_size=3, padding=1),
-            nn.BatchNorm2d(64),
-            nn.ReLU(inplace=True),
-            nn.MaxPool2d(2),
-        )
-        self.head = nn.Conv2d(64, 5 + num_classes, kernel_size=1)
+        width_mult = max(0.5, float(width_mult))
+
+        base_channels = [16, 32, 64]
+        channels = [max(8, int(round(c * width_mult))) for c in base_channels]
+
+        layers = []
+        in_ch = 3
+        for out_ch in channels:
+            layers.extend(
+                [
+                    nn.Conv2d(in_ch, out_ch, kernel_size=3, padding=1),
+                    nn.BatchNorm2d(out_ch),
+                    nn.ReLU(inplace=True),
+                    nn.MaxPool2d(2),
+                ]
+            )
+            in_ch = out_ch
+
+        if extra_block:
+            # Add a non-downsampling block to perturb depth/width without changing grid size.
+            layers.extend(
+                [
+                    nn.Conv2d(in_ch, in_ch, kernel_size=3, padding=1),
+                    nn.BatchNorm2d(in_ch),
+                    nn.ReLU(inplace=True),
+                ]
+            )
+
+        self.backbone = nn.Sequential(*layers)
+        self.head = nn.Conv2d(in_ch, 5 + num_classes, kernel_size=1)
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
         features = self.backbone(x)

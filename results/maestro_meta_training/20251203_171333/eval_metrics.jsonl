@@ -1,2 +1,0 @@
-{"episode": 50, "lambda_cmdp": 0.0, "avg_macro_by_task": {"ner": 0.0, "classification": 0.6261551724137931, "detection": 0.23087098394708055}, "avg_budget_used_frac": 0.9799263251239834, "timestamp": 1764808890.623185}
-{"episode": 100, "lambda_cmdp": 0.0, "avg_macro_by_task": {"classification": 0.6785866666666666, "detection": 0.22136313357577161, "ner": 0.0}, "avg_budget_used_frac": 0.9794873204036354, "timestamp": 1764814993.107897}
