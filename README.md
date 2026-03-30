@@ -91,6 +91,8 @@ Results are written under `results/<dataset>/<model>/<variant_or_variant_curricu
 ./scripts/train_maestro.sh "0 1 2"
 ```
 
+Steps 5 through 8 require a saved MAESTRO checkpoint. Export `MAESTRO_POLICY_PATH=/path/to/maestro_policy_*.pt` before running those evaluation scripts.
+
 5. Evaluate a saved MAESTRO policy across the benchmark seeds and baselines:
 
 ```bash
@@ -100,7 +102,7 @@ Results are written under `results/<dataset>/<model>/<variant_or_variant_curricu
 6. Search MAESTRO checkpoints and evaluation profiles for strong operating points:
 
 ```bash
-python scripts/run_maestro_search.py --gpu-ids "0 1 2"
+python scripts/run_maestro_search.py --gpu-ids "0 1 2" --run-dirs results/maestro_meta_training/<run_dir>
 ```
 
 7. Run the additional paper diagnostics and appendix sweeps:

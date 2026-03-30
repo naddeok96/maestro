@@ -47,9 +47,18 @@ HORIZON_BUDGET_MULT="${HORIZON_BUDGET_MULT:-0.1}"
 HORIZONS="${HORIZONS:-3,9,81}"
 
 GPU_CSV="$(echo "${GPU_IDS_STR}" | tr ' ' ',')"
-POLICY_PATH="${MAESTRO_POLICY_PATH:-results/maestro_meta_training/20251222_105739/maestro_policy_final.pt}"
-MULTITASK_MARKOV_LOG="${MULTITASK_MARKOV_LOG:-results/maestro_meta_training/20251222_105739/transitions.jsonl}"
-NERONLY_MARKOV_LOG="${NERONLY_MARKOV_LOG:-stable_ner_only_results/maestro_meta_training/20251211_122453/transitions.jsonl}"
+POLICY_PATH="${MAESTRO_POLICY_PATH:-}"
+MULTITASK_MARKOV_LOG="${MULTITASK_MARKOV_LOG:-}"
+NERONLY_MARKOV_LOG="${NERONLY_MARKOV_LOG:-}"
+
+if [[ -z "${POLICY_PATH}" ]]; then
+  echo "Set MAESTRO_POLICY_PATH to a trained MAESTRO policy checkpoint." >&2
+  exit 1
+fi
+if [[ ! -f "${POLICY_PATH}" ]]; then
+  echo "MAESTRO policy not found at ${POLICY_PATH}" >&2
+  exit 1
+fi
 
 launch_session() {
   local name="$1"
@@ -81,9 +90,13 @@ launch_session \
   "addexp_horizon" \
   "source .venv/bin/activate && python common_sense_sweep_horizon_sensitivity.py --config configs/experiments/atis_mini_bilstm.yaml --gpus '${GPU_CSV}' --budget-multiplier '${HORIZON_BUDGET_MULT}' --horizons '${HORIZONS}' --output additional_results/horizon/atis_mini_horizon_sensitivity.json"
 
-launch_session \
-  "addexp_markov" \
-  "source .venv/bin/activate && mkdir -p additional_results/markov && printf 'Multitask\\n' > additional_results/markov/markov_diagnostics.txt && python scripts/markov_diagnostics.py --log-path '${MULTITASK_MARKOV_LOG}' | tee -a additional_results/markov/markov_diagnostics.txt && printf '\\nNER-only\\n' | tee -a additional_results/markov/markov_diagnostics.txt && python scripts/markov_diagnostics.py --log-path '${NERONLY_MARKOV_LOG}' | tee -a additional_results/markov/markov_diagnostics.txt"
+if [[ -n "${MULTITASK_MARKOV_LOG}" && -n "${NERONLY_MARKOV_LOG}" ]]; then
+  launch_session \
+    "addexp_markov" \
+    "source .venv/bin/activate && mkdir -p additional_results/markov && printf 'Multitask\\n' > additional_results/markov/markov_diagnostics.txt && python scripts/markov_diagnostics.py --log-path '${MULTITASK_MARKOV_LOG}' | tee -a additional_results/markov/markov_diagnostics.txt && printf '\\nNER-only\\n' | tee -a additional_results/markov/markov_diagnostics.txt && python scripts/markov_diagnostics.py --log-path '${NERONLY_MARKOV_LOG}' | tee -a additional_results/markov/markov_diagnostics.txt"
+else
+  echo "Skipping addexp_markov because MULTITASK_MARKOV_LOG and NERONLY_MARKOV_LOG are not both set."
+fi
 
 echo "All additional experiment sessions launched."
 echo "Sessions:"
@@ -91,4 +104,6 @@ echo "  addexp_invariance"
 echo "  addexp_budget"
 echo "  addexp_common_sense"
 echo "  addexp_horizon"
-echo "  addexp_markov"
+if [[ -n "${MULTITASK_MARKOV_LOG}" && -n "${NERONLY_MARKOV_LOG}" ]]; then
+  echo "  addexp_markov"
+fi

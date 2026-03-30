@@ -23,11 +23,15 @@ if [[ ! "$SEED_START" =~ ^[0-9]+$ ]] || [[ ! "$NUM_SEEDS" =~ ^[0-9]+$ ]]; then
 fi
 
 CURRICULUMS=("maestro" "uniform")
-POLICY_PATH="${MAESTRO_POLICY_PATH:-results/maestro_meta_training/20251222_105739/maestro_policy_final.pt}"
+POLICY_PATH="${MAESTRO_POLICY_PATH:-}"
 RESULTS_ROOT="${MAESTRO_RESULTS_ROOT:-curriculum_results_invariance}"
 MAESTRO_ACTION_MODE="${MAESTRO_ACTION_MODE:-stochastic}"
 SESSION_PREFIX="${SESSION_PREFIX:-invariance_}"
 
+if [[ -z "${POLICY_PATH}" ]]; then
+  echo "Set MAESTRO_POLICY_PATH to a trained MAESTRO policy checkpoint." >&2
+  exit 1
+fi
 if [[ ! -f "${POLICY_PATH}" ]]; then
   echo "MAESTRO policy not found at ${POLICY_PATH}" >&2
   exit 1

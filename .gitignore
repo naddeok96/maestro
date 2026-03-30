@@ -216,6 +216,7 @@ combine_repo.py
 combined_repo.md
 combine_train_baselines.py
 combined_train_baselines.md
+combine_all_dependents.py
 combined_output.txt
 
 # Local scratch files
@@ -240,6 +241,10 @@ tmp/
 mae_full_training_diagonostics/
 .tmux_done_*/
 .tmux_logs/
+run_all.sh
+scripts/rsync_to_lambda03.sh
+scripts/analyze_yolo_bbox_distributions.py
+scripts/convert_simdata_to_yolo.py
 
 # Model weights and checkpoints
 *.pt

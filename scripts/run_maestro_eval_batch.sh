@@ -7,7 +7,7 @@ cd "${ROOT_DIR}"
 GPU_IDS_STR="${1:-${MAESTRO_EVAL_GPU_IDS:-0 1 2 4 5 6 7}}"
 read -r -a GPU_IDS <<< "${GPU_IDS_STR}"
 
-POLICY_PATH="${MAESTRO_POLICY_PATH:-results/maestro_meta_training/20251222_105739/maestro_policy_final.pt}"
+POLICY_PATH="${MAESTRO_POLICY_PATH:-}"
 RESULTS_ROOT="${MAESTRO_RESULTS_ROOT:-curriculum_results}"
 RUN_STAMP="$(date +%Y%m%d_%H%M%S)"
 LOG_DIR="${ROOT_DIR}/.tmux_logs/maestro_eval_${RUN_STAMP}"
@@ -19,6 +19,10 @@ if [[ ${#GPU_IDS[@]} -eq 0 ]]; then
   exit 1
 fi
 
+if [[ -z "${POLICY_PATH}" ]]; then
+  echo "Set MAESTRO_POLICY_PATH to a trained MAESTRO policy checkpoint." >&2
+  exit 1
+fi
 if [[ ! -f "${POLICY_PATH}" ]]; then
   echo "MAESTRO policy not found at ${POLICY_PATH}" >&2
   exit 1

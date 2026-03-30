@@ -25,11 +25,15 @@ fi
 CURRICULUMS=("maestro" "uniform")
 BUDGET_MULTS_STR="${BUDGET_MULTIPLIERS:-"0.5 0.75 1.0 1.25"}"
 BUDGET_MULTS=($BUDGET_MULTS_STR)
-POLICY_PATH="${MAESTRO_POLICY_PATH:-results/maestro_meta_training/20251222_105739/maestro_policy_final.pt}"
+POLICY_PATH="${MAESTRO_POLICY_PATH:-}"
 RESULTS_ROOT="${MAESTRO_RESULTS_ROOT:-curriculum_results_budget}"
 MAESTRO_ACTION_MODE="${MAESTRO_ACTION_MODE:-stochastic}"
 SESSION_PREFIX="${SESSION_PREFIX:-budget_}"
 
+if [[ -z "${POLICY_PATH}" ]]; then
+  echo "Set MAESTRO_POLICY_PATH to a trained MAESTRO policy checkpoint." >&2
+  exit 1
+fi
 if [[ ! -f "${POLICY_PATH}" ]]; then
   echo "MAESTRO policy not found at ${POLICY_PATH}" >&2
   exit 1

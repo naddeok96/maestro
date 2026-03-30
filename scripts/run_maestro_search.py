@@ -16,10 +16,7 @@ from typing import Callable, Dict, List, Sequence
 import torch
 
 
-DEFAULT_RUN_DIRS = [
-    "results/maestro_meta_training/20251222_105739",
-    "stable_ner_only_results/maestro_meta_training/20251211_122453",
-]
+DEFAULT_RUN_DIRS: list[str] = []
 
 
 @dataclass(frozen=True)
@@ -430,6 +427,8 @@ def main() -> None:
     gpu_ids = [gpu for gpu in args.gpu_ids.split() if gpu.strip()]
     if not gpu_ids:
         raise SystemExit("No GPU IDs provided.")
+    if not args.run_dirs:
+        raise SystemExit("No run dirs provided. Pass --run-dirs <run_dir> [...].")
 
     _ensure_env()
 

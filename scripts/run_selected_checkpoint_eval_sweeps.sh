@@ -47,10 +47,19 @@ BUDGET_SEED_START="${BUDGET_SEED_START:-0}"
 BUDGET_NUM_SEEDS="${BUDGET_NUM_SEEDS:-3}"
 BUDGET_MULTIPLIERS="${BUDGET_MULTIPLIERS:-0.75 1.0 1.25}"
 
-POLICY_PATH="${MAESTRO_POLICY_PATH:-results/maestro_meta_training/20251222_105739/maestro_policy_step24231.pt}"
+POLICY_PATH="${MAESTRO_POLICY_PATH:-}"
 ACTION_MODE="${MAESTRO_ACTION_MODE:-mean}"
 INV_RESULTS_ROOT="${INV_RESULTS_ROOT:-additional_results/invariance_detmean_step24231}"
 BUD_RESULTS_ROOT="${BUD_RESULTS_ROOT:-additional_results/budget_detmean_step24231}"
+
+if [[ -z "${POLICY_PATH}" ]]; then
+  echo "Set MAESTRO_POLICY_PATH to the checkpoint you want to evaluate." >&2
+  exit 1
+fi
+if [[ ! -f "${POLICY_PATH}" ]]; then
+  echo "MAESTRO policy not found at ${POLICY_PATH}" >&2
+  exit 1
+fi
 
 launch_session() {
   local name="$1"
