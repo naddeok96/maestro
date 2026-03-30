@@ -268,3 +268,7 @@ papers/generated/
 kill_all.sh
 paper/
 papers/
+scripts/launch_yolov8_quantile_tmux.sh
+scripts/launch_yolov8_quantile_lessons_sweep_tmux.sh
+scripts/launch_yolov8_quantile_group_order_sweep_tmux.sh
+scripts/run_yolov8_quantile_experiment.py
