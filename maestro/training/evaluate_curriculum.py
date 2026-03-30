@@ -93,6 +93,25 @@ def _set_seed(seed: int) -> None:
     torch.cuda.manual_seed_all(seed)
 
 
+def _load_policy_checkpoint(path: str, device: torch.device) -> tuple[Dict[str, torch.Tensor], Dict[str, int | float | str]]:
+    raw = torch.load(path, map_location=device)
+    meta: Dict[str, int | float | str] = {"policy_path": path}
+    if isinstance(raw, dict) and "policy_state" in raw:
+        state_dict = raw["policy_state"]
+        if "step" in raw:
+            meta["policy_step"] = int(raw["step"])
+        if "episodes_used" in raw:
+            meta["policy_episodes_used"] = int(raw["episodes_used"])
+        if "update_index" in raw:
+            meta["policy_update_index"] = int(raw["update_index"])
+        if "version" in raw:
+            meta["policy_version"] = int(raw["version"])
+        return state_dict, meta
+    if not isinstance(raw, dict):
+        raise ValueError(f"Unsupported checkpoint payload in {path}")
+    return raw, meta
+
+
 def _evaluate_overall(
     env: StudentEnv,
     task_type: str,
@@ -193,11 +212,12 @@ def run_curriculum(config_path: str, curriculum: str, seed: int, args: argparse.
             raise ValueError(f"Expected 3 difficulty groups (easy/medium/hard); got {env.group_names}")
 
     policy = None
+    policy_meta: Dict[str, int | float | str] = {}
     if curriculum == "maestro":
         if not args.policy_path:
             raise ValueError("--policy-path is required when curriculum=maestro")
         policy = MaestroPolicy(MaestroPolicyConfig()).to(device)
-        state_dict = torch.load(args.policy_path, map_location=device)
+        state_dict, policy_meta = _load_policy_checkpoint(args.policy_path, device)
         policy.load_state_dict(state_dict)
         policy.eval()
 
@@ -228,7 +248,14 @@ def run_curriculum(config_path: str, curriculum: str, seed: int, args: argparse.
 
     for seg_idx in range(horizon):
         if curriculum == "maestro":
-            action = policy.act(g_model, g_progress, z_list)
+            if args.maestro_action_seed is not None and args.maestro_action_mode == "stochastic":
+                action_seed = int(args.maestro_action_seed) + seg_idx
+                torch.manual_seed(action_seed)
+                torch.cuda.manual_seed_all(action_seed)
+            if args.maestro_action_mode == "mean":
+                action = policy.act_mean(g_model, g_progress, z_list)
+            else:
+                action = policy.act(g_model, g_progress, z_list)
             w_t = action.w
             eta_t = action.eta
             u_t = action.u
@@ -354,11 +381,13 @@ def run_curriculum(config_path: str, curriculum: str, seed: int, args: argparse.
     acc_medium = per_group_scores.get("medium")
     acc_hard = per_group_scores.get("hard")
 
+    result_curriculum = args.curriculum_label or curriculum_name
     result: Dict[str, object] = {
         "dataset": config.get("dataset", {}).get("name"),
         "model": config.get("model", {}).get("name"),
         "variant": "noisy",
-        "curriculum": curriculum_name,
+        "curriculum": result_curriculum,
+        "curriculum_family": curriculum_name,
         "config": config,
         "epochs": horizon,
         "history": history,
@@ -369,7 +398,12 @@ def run_curriculum(config_path: str, curriculum: str, seed: int, args: argparse.
         "acc_easy": acc_easy,
         "acc_medium": acc_medium,
         "acc_hard": acc_hard,
+        "eval_profile": args.eval_profile,
     }
+    if curriculum_name == "maestro":
+        result["maestro_action_mode"] = args.maestro_action_mode
+        result["maestro_action_seed"] = args.maestro_action_seed
+        result.update(policy_meta)
 
     if task_type == "classification":
         final_acc = float(final_overall.get("val_acc", 0.0))
@@ -425,7 +459,7 @@ def run_curriculum(config_path: str, curriculum: str, seed: int, args: argparse.
             }
         )
 
-    suffix = "noisy" if curriculum_name == "standard" else f"noisy_{curriculum_name}"
+    suffix = "noisy" if result_curriculum == "standard" else f"noisy_{result_curriculum}"
     result["run_id"] = _make_run_id(seed, suffix)
     out_path = _build_output_path(result, _resolve_results_root(args.results_root))
     out_path.parent.mkdir(parents=True, exist_ok=True)
@@ -440,6 +474,18 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--curriculum", type=str, required=True, help="Curriculum name or 'maestro'")
     parser.add_argument("--seed", type=int, required=True, help="Random seed")
     parser.add_argument("--policy-path", type=str, default=None, help="Path to MAESTRO policy .pt")
+    parser.add_argument(
+        "--curriculum-label",
+        type=str,
+        default=None,
+        help="Optional label to write into the result JSON instead of the raw curriculum name.",
+    )
+    parser.add_argument(
+        "--eval-profile",
+        type=str,
+        default=None,
+        help="Optional free-form profile tag to store in the result JSON.",
+    )
     parser.add_argument("--results-root", type=str, default=None, help="Root directory for results output")
     parser.add_argument("--horizon", type=int, default=None, help="Segments per run (default: num_epochs)")
     parser.add_argument("--budget-multiplier", type=float, default=1.0, help="Scale episode budget")
@@ -463,6 +509,19 @@ def parse_args() -> argparse.Namespace:
         help="Budget consumption mode ('per_segment' or 'remaining')",
     )
     parser.add_argument("--usage", type=float, default=1.0, help="Usage value for non-MAESTRO schedulers")
+    parser.add_argument(
+        "--maestro-action-mode",
+        type=str,
+        default="stochastic",
+        choices=["stochastic", "mean"],
+        help="How to choose actions for MAESTRO during evaluation.",
+    )
+    parser.add_argument(
+        "--maestro-action-seed",
+        type=int,
+        default=None,
+        help="Optional separate seed for MAESTRO action sampling. Useful for repeated stochastic evaluation on a fixed task seed.",
+    )
     parser.add_argument("--shuffle-groups", action="store_true", help="Shuffle group order per reset")
     parser.add_argument(
         "--skip-group-check",

@@ -25,6 +25,8 @@ fi
 CURRICULUMS=("maestro" "uniform")
 POLICY_PATH="${MAESTRO_POLICY_PATH:-results/maestro_meta_training/20251222_105739/maestro_policy_final.pt}"
 RESULTS_ROOT="${MAESTRO_RESULTS_ROOT:-curriculum_results_invariance}"
+MAESTRO_ACTION_MODE="${MAESTRO_ACTION_MODE:-stochastic}"
+SESSION_PREFIX="${SESSION_PREFIX:-invariance_}"
 
 if [[ ! -f "${POLICY_PATH}" ]]; then
   echo "MAESTRO policy not found at ${POLICY_PATH}" >&2
@@ -32,9 +34,21 @@ if [[ ! -f "${POLICY_PATH}" ]]; then
 fi
 
 shopt -s nullglob
-CLASS_CONFIGS=(configs/experiments/*_small_cnn.yaml)
-DET_CONFIGS=(configs/experiments/shapes_*_tiny_yolo.yaml)
-NER_CONFIGS=(configs/experiments/atis_*.yaml)
+if [[ -n "${CLASS_CONFIGS:-}" ]]; then
+  read -ra CLASS_CONFIGS <<<"${CLASS_CONFIGS}"
+else
+  CLASS_CONFIGS=(configs/experiments/*_small_cnn.yaml)
+fi
+if [[ -n "${DET_CONFIGS:-}" ]]; then
+  read -ra DET_CONFIGS <<<"${DET_CONFIGS}"
+else
+  DET_CONFIGS=(configs/experiments/shapes_*_tiny_yolo.yaml)
+fi
+if [[ -n "${NER_CONFIGS:-}" ]]; then
+  read -ra NER_CONFIGS <<<"${NER_CONFIGS}"
+else
+  NER_CONFIGS=(configs/experiments/atis_*.yaml)
+fi
 shopt -u nullglob
 
 if [[ ! -d .venv ]]; then
@@ -54,7 +68,6 @@ rm -f "${DONE_DIR}"/*.done
 LOG_DIR="${ROOT_DIR}/.tmux_logs"
 mkdir -p "${LOG_DIR}"
 
-SESSION_PREFIX="invariance_"
 SESSIONS=()
 DONE_FILES=()
 SESSION_GPUS=()
@@ -107,7 +120,7 @@ launch_session() {
   local env_prefix="CUDA_VISIBLE_DEVICES=${gpu} MAESTRO_RESULTS_ROOT=${RESULTS_ROOT}"
   local cmd=""
 
-  cmd="source .venv/bin/activate && ${env_prefix} python -m maestro.training.evaluate_curriculum --config ${cfg} --curriculum ${curriculum} --seed ${seed} --results-root ${RESULTS_ROOT} --policy-path ${POLICY_PATH} --classification-groups difficulty --ner-metric span_f1 --budget-mode per_segment --budget-jitter-frac 0.0 --shuffle-groups"
+  cmd="source .venv/bin/activate && ${env_prefix} python -m maestro.training.evaluate_curriculum --config ${cfg} --curriculum ${curriculum} --seed ${seed} --results-root ${RESULTS_ROOT} --policy-path ${POLICY_PATH} --classification-groups difficulty --ner-metric span_f1 --budget-mode per_segment --budget-jitter-frac 0.0 --shuffle-groups --maestro-action-mode ${MAESTRO_ACTION_MODE}"
 
   cmd="set -euo pipefail; ${cmd} 2>&1 | tee \"${log_file}\"; status=\${PIPESTATUS[0]}; echo \${status} > \"${done_file}\"; exec bash"
 
@@ -120,6 +133,7 @@ launch_session() {
 echo "=== Launching invariance evaluations ==="
 
 echo "Curriculums: ${CURRICULUMS[*]}"
+echo "MAESTRO action mode: ${MAESTRO_ACTION_MODE}"
 echo "Seeds: ${SEED_START}..$((SEED_START + NUM_SEEDS - 1))"
 echo "GPUs: ${GPU_IDS[*]}"
 echo "Results root: ${RESULTS_ROOT}"

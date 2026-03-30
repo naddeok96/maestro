@@ -113,6 +113,7 @@ def collect_curriculum_results(results_dir: Path) -> pd.DataFrame:
                 "model": model,
                 "variant": variant,
                 "curriculum": curriculum,
+                "curriculum_family": data.get("curriculum_family", curriculum),
                 "task": task,
                 "metric_name": metric_name,
                 "final_metric": final_metric,
@@ -123,6 +124,13 @@ def collect_curriculum_results(results_dir: Path) -> pd.DataFrame:
                 "acc_macro": acc_macro,
                 "num_epochs": num_epochs,
                 "seed": seed,
+                "eval_profile": data.get("eval_profile"),
+                "maestro_action_mode": data.get("maestro_action_mode"),
+                "maestro_action_seed": data.get("maestro_action_seed"),
+                "policy_path": data.get("policy_path"),
+                "policy_step": data.get("policy_step"),
+                "policy_episodes_used": data.get("policy_episodes_used"),
+                "policy_update_index": data.get("policy_update_index"),
                 "path": str(path),
             }
             rows.append(row)

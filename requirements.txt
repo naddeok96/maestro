@@ -7,3 +7,4 @@ tqdm
 matplotlib
 scikit-learn
 pytorch-crf
+requests

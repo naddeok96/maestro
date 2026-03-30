@@ -208,16 +208,63 @@ marimo/_static/
 marimo/_lsp/
 __marimo__/
 
+# OS cruft
+.DS_Store
+
+# Local repo-combine helpers / generated combined docs
 combine_repo.py
 combined_repo.md
-wandb/
+combine_train_baselines.py
+combined_train_baselines.md
+combined_output.txt
+
+# Local scratch files
 temp*
+run_history.parquet
+run_history.txt
+all_curriculum_histories.txt
+train_maestro_outputs.out
+
+# Experiment artifacts and local datasets
+wandb/
 runs/
 outputs/
 data/
-*.pt
-combine_train_baselines.py
-combined_train_baselines.md
+results/
+baseline_results/
 curriculum_results/
-results/maestro_meta_training/20251222_105739/
+additional_results/
+maestro_search_results/
 stable_ner_only_results/
+tmp/
+mae_full_training_diagonostics/
+.tmux_done_*/
+.tmux_logs/
+
+# Model weights and checkpoints
+*.pt
+*.pth
+*.ckpt
+
+# Generated paper assets
+papers/generated/
+
+# LaTeX build artifacts
+*.aux
+*.bbl
+*.bcf
+*.blg
+*.fdb_latexmk
+*.fls
+*.lof
+*.lot
+*.nav
+*.out
+*.run.xml
+*.snm
+*.synctex.gz
+*.toc
+*.vrb
+kill_all.sh
+paper/
+papers/

@@ -4,7 +4,7 @@ set -euo pipefail
 # Usage:
 #   ./scripts/run_markov_diagnostics.sh "0" [log_path]
 
-LOG_PATH="${2:-${MARKOV_LOG_PATH:-results/maestro_meta_training/transitions.jsonl}}"
+LOG_PATH="${2:-${MARKOV_LOG_PATH:-results/maestro_meta_training/20251222_105739/transitions.jsonl}}"
 
 if [[ ! -f "${LOG_PATH}" ]]; then
   echo "No transitions log found at ${LOG_PATH}" >&2

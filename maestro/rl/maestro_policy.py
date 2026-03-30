@@ -112,10 +112,34 @@ class MaestroPolicy(nn.Module):
         scaled = (eta - self.config.eta_min) / max(self.config.eps, (self.config.eta_max - self.config.eta_min))
         return self._inverse_squash_01(scaled)
 
-    def act(self, g_model: torch.Tensor, g_progress: torch.Tensor, z_list: List[torch.Tensor]) -> MaestroAction:
+    def _action_params(
+        self, g_model: torch.Tensor, g_progress: torch.Tensor, z_list: List[torch.Tensor]
+    ) -> Tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
         state, phi_out, _ = self._encode(g_model, g_progress, z_list)
         n = phi_out.size(0)
         mix_logits = self.mix_head(torch.cat([phi_out, state.expand(n, -1)], dim=-1)).squeeze(-1)
+        return state, phi_out, mix_logits
+
+    def _usage_dist(self, state: torch.Tensor) -> Tuple[torch.Tensor, Normal]:
+        raw_u_mu = self.usage_head(state).squeeze(-1)
+        usage_scale = torch.full_like(raw_u_mu, self.config.usage_std)
+        return raw_u_mu, Normal(raw_u_mu, usage_scale)
+
+    def _continuous_usage_sample(self, raw_u: torch.Tensor, usage_dist: Normal) -> Tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+        u = torch.sigmoid(raw_u)
+        usage_log_prob = usage_dist.log_prob(raw_u).sum() - torch.log(u * (1 - u) + self.config.eps).sum()
+        usage_entropy = usage_dist.entropy().mean()
+        return u, usage_log_prob, usage_entropy
+
+    def act(
+        self,
+        g_model: torch.Tensor,
+        g_progress: torch.Tensor,
+        z_list: List[torch.Tensor],
+        usage_mode: str = "discrete",
+    ) -> MaestroAction:
+        state, phi_out, mix_logits = self._action_params(g_model, g_progress, z_list)
+        n = phi_out.size(0)
 
         if n == 1:
             w = torch.ones(1, device=state.device)
@@ -159,15 +183,20 @@ class MaestroPolicy(nn.Module):
             (self.config.eta_max - self.config.eta_min) * eta_scaled * (1 - eta_scaled) + self.config.eps
         )
 
-        raw_u_mu = self.usage_head(state).squeeze(-1)
-        usage_scale = torch.full_like(raw_u_mu, self.config.usage_std)
-        usage_dist = Normal(raw_u_mu, usage_scale)
+        raw_u_mu, usage_dist = self._usage_dist(state)
         raw_u = usage_dist.rsample()
-        p_usage = torch.sigmoid(raw_u).clamp(self.config.eps, 1 - self.config.eps)
-        choice = torch.bernoulli(p_usage)
-        u = torch.where(choice > 0.5, torch.tensor(self.config.usage_high, device=state.device), torch.tensor(self.config.usage_low, device=state.device))
-        usage_log_prob = torch.distributions.Bernoulli(probs=p_usage).log_prob(choice).sum()
-        usage_entropy = torch.distributions.Bernoulli(probs=p_usage).entropy().mean()
+        if usage_mode == "continuous_sigmoid":
+            u, usage_log_prob, usage_entropy = self._continuous_usage_sample(raw_u, usage_dist)
+        else:
+            p_usage = torch.sigmoid(raw_u).clamp(self.config.eps, 1 - self.config.eps)
+            choice = torch.bernoulli(p_usage)
+            u = torch.where(
+                choice > 0.5,
+                torch.tensor(self.config.usage_high, device=state.device),
+                torch.tensor(self.config.usage_low, device=state.device),
+            )
+            usage_log_prob = torch.distributions.Bernoulli(probs=p_usage).log_prob(choice).sum()
+            usage_entropy = torch.distributions.Bernoulli(probs=p_usage).entropy().mean()
 
         log_prob = mix_log_prob + lr_log_prob + usage_log_prob
         value = self.value_head(state).squeeze(-1)
@@ -182,6 +211,57 @@ class MaestroPolicy(nn.Module):
             usage_entropy=usage_entropy.detach(),
         )
 
+    def act_mean(
+        self,
+        g_model: torch.Tensor,
+        g_progress: torch.Tensor,
+        z_list: List[torch.Tensor],
+        usage_mode: str = "discrete",
+    ) -> MaestroAction:
+        """
+        Deterministic evaluation action using the policy mean.
+
+        By default this keeps the action on the policy support for usage by
+        snapping to the nearest of the two trained discrete usage values.
+        """
+
+        state, phi_out, mix_logits = self._action_params(g_model, g_progress, z_list)
+        n = phi_out.size(0)
+
+        if n == 1:
+            w = torch.ones(1, device=state.device)
+            mix_entropy = torch.zeros((), device=state.device)
+        else:
+            w = F.softmax(mix_logits, dim=-1)
+            mix_entropy = -(w * torch.log(w + self.config.eps)).sum()
+
+        raw_eta_mu = self.lr_head(state).squeeze(-1)
+        eta = self._squash_eta(raw_eta_mu)
+
+        raw_u_mu, usage_dist = self._usage_dist(state)
+        if usage_mode == "continuous_sigmoid":
+            u = torch.sigmoid(raw_u_mu)
+            usage_entropy = usage_dist.entropy().mean()
+        else:
+            p_usage = torch.sigmoid(raw_u_mu).clamp(self.config.eps, 1 - self.config.eps)
+            u = torch.where(
+                p_usage >= 0.5,
+                torch.tensor(self.config.usage_high, device=state.device),
+                torch.tensor(self.config.usage_low, device=state.device),
+            )
+            usage_entropy = torch.distributions.Bernoulli(probs=p_usage).entropy().mean()
+        value = self.value_head(state).squeeze(-1)
+
+        return MaestroAction(
+            w=w.detach(),
+            eta=eta.detach(),
+            u=u.detach(),
+            log_prob=torch.zeros((), device=state.device),
+            value=value.detach(),
+            mix_entropy=mix_entropy.detach(),
+            usage_entropy=usage_entropy.detach(),
+        )
+
     def evaluate_actions(
         self,
         g_model: torch.Tensor,
@@ -190,6 +270,7 @@ class MaestroPolicy(nn.Module):
         action_w: torch.Tensor,
         action_eta: torch.Tensor,
         action_u: torch.Tensor,
+        usage_mode: str = "discrete",
     ) -> Tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
         state, phi_out, _ = self._encode(g_model, g_progress, z_list)
         n = phi_out.size(0)
@@ -227,14 +308,18 @@ class MaestroPolicy(nn.Module):
         forward_jac = (self.config.eta_max - self.config.eta_min) * eta_scaled * (1 - eta_scaled)
         lr_log_prob = lr_log_prob_raw - torch.log(forward_jac + self.config.eps)
 
-        usage_mu = self.usage_head(state).squeeze(-1)
-        usage_scale = torch.full_like(usage_mu, self.config.usage_std)
-        usage_dist = Normal(usage_mu, usage_scale)
-        p_usage = torch.sigmoid(usage_mu).clamp(self.config.eps, 1 - self.config.eps)
-        choice = (action_u.to(state.device) > (self.config.usage_high + self.config.usage_low) / 2.0).float()
-        bern = torch.distributions.Bernoulli(probs=p_usage)
-        usage_log_prob = bern.log_prob(choice).sum()
-        usage_entropy = bern.entropy().mean()
+        usage_mu, usage_dist = self._usage_dist(state)
+        if usage_mode == "continuous_sigmoid":
+            action_u = action_u.to(state.device)
+            raw_u = self._inverse_squash_01(action_u)
+            usage_log_prob = usage_dist.log_prob(raw_u).sum() - torch.log(action_u * (1 - action_u) + self.config.eps).sum()
+            usage_entropy = usage_dist.entropy().mean()
+        else:
+            p_usage = torch.sigmoid(usage_mu).clamp(self.config.eps, 1 - self.config.eps)
+            choice = (action_u.to(state.device) > (self.config.usage_high + self.config.usage_low) / 2.0).float()
+            bern = torch.distributions.Bernoulli(probs=p_usage)
+            usage_log_prob = bern.log_prob(choice).sum()
+            usage_entropy = bern.entropy().mean()
 
         total_log_prob = mix_log_prob + lr_log_prob + usage_log_prob
         value = self.value_head(state).squeeze(-1)
